@@ -132,7 +132,7 @@ targets:
         com.apple.security.application-groups: [group.com.carmelombardo.forma.watch]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.watchkitapp.complication
+        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.watchkitapp.kcal
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
