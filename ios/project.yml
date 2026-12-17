@@ -37,6 +37,8 @@ targets:
         NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
         NSHealthUpdateUsageDescription: Forma non scrive dati in Salute.
         NSSupportsLiveActivities: true
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.carmelombardo.forma.refresh]
         NSFaceIDUsageDescription: Forma usa Face ID per sbloccare l’app al posto del PIN.
     settings:
       base:

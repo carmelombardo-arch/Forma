@@ -5,6 +5,7 @@ import LocalAuthentication
 import UserNotifications
 import ActivityKit
 import VisionKit
+import BackgroundTasks
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -12,6 +13,9 @@ import FoundationModels
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: BG.id, using: nil) { t in
+            if let t = t as? BGAppRefreshTask { BG.run(t) } else { t.setTaskCompleted(success: false) }
+        }
         return true
     }
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
@@ -31,6 +35,127 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         w.makeKeyAndVisible()
         window = w
     }
+    func sceneDidEnterBackground(_ scene: UIScene) { BG.schedule() }
+}
+
+// Controllo dei messaggi della chat ad app chiusa (iOS decide quando eseguirlo)
+enum BG {
+    static let id = "com.carmelombardo.forma.refresh"
+    static let host = "https://cgbjdahumafoyaxvferp.supabase.co"
+    static let key = "sb_publishable_D8pG3ZlLDxmSguDDu-c0rw_GZGWzPPz"
+    static let store = "formaSB"
+
+    static func schedule() {
+        let r = BGAppRefreshTaskRequest(identifier: id)
+        r.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(r)
+    }
+
+    static func run(_ task: BGAppRefreshTask) {
+        schedule()
+        let work = Task { await check(); task.setTaskCompleted(success: true) }
+        task.expirationHandler = { work.cancel() }
+    }
+
+    static func req(_ path: String, method: String = "GET", body: [String: Any]? = nil, token: String?) async -> Any? {
+        guard let url = URL(string: host + path) else { return nil }
+        var r = URLRequest(url: url)
+        r.httpMethod = method
+        r.timeoutInterval = 20
+        r.setValue(key, forHTTPHeaderField: "apikey")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let t = token { r.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
+        if let b = body { r.httpBody = try? JSONSerialization.data(withJSONObject: b) }
+        guard let (data, resp) = try? await URLSession.shared.data(for: r), let h = resp as? HTTPURLResponse, h.statusCode < 400 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    static func check() async {
+        let d = UserDefaults.standard
+        guard var s = d.dictionary(forKey: store), let uid = s["uid"] as? String,
+              let groups = s["groups"] as? [String], !groups.isEmpty else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        if now > ((s["exp"] as? Double) ?? 0), let rt = s["rt"] as? String {
+            guard let j = await req("/auth/v1/token?grant_type=refresh_token", method: "POST", body: ["refresh_token": rt], token: nil) as? [String: Any],
+                  let at = j["access_token"] as? String else { return }
+            s["at"] = at
+            s["rt"] = (j["refresh_token"] as? String) ?? rt
+            s["exp"] = (Date().timeIntervalSince1970 + ((j["expires_in"] as? Double) ?? 3600) - 60) * 1000
+            s["changed"] = true
+            d.set(s, forKey: store)
+        }
+        guard let at = s["at"] as? String else { return }
+        let last = (s["last"] as? Int) ?? 0
+        let path = "/rest/v1/messages?select=id,group_id,user_id,body&group_id=in.(\(groups.joined(separator: ",")))&id=gt.\(last)&user_id=neq.\(uid)&order=id&limit=10"
+        guard let arr = await req(path, token: at) as? [[String: Any]], !arr.isEmpty else { return }
+        let names = s["names"] as? [String: String] ?? [:]
+        let gnames = s["gnames"] as? [String: String] ?? [:]
+        var maxId = last
+        for m in arr {
+            let mid = (m["id"] as? Int) ?? 0
+            maxId = max(maxId, mid)
+            let c = UNMutableNotificationContent()
+            c.title = names[(m["user_id"] as? String) ?? ""] ?? "Nuovo messaggio"
+            if let g = gnames[(m["group_id"] as? String) ?? ""] { c.subtitle = g }
+            c.body = (m["body"] as? String) ?? ""
+            c.sound = .default
+            c.threadIdentifier = (m["group_id"] as? String) ?? "chat"
+            c.userInfo = ["group": (m["group_id"] as? String) ?? ""]
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "chat\(mid)", content: c, trigger: nil))
+        }
+        s["last"] = maxId
+        d.set(s, forKey: store)
+    }
+}
+
+// Ponte tra la pagina e il controllo in background: {a:'set', s}, {a:'get'}
+final class BgBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let d = UserDefaults.standard
+        var cur = d.dictionary(forKey: BG.store) ?? [:]
+        if (b["a"] as? String) == "set", let n = b["s"] as? [String: Any] {
+            if n["out"] as? Bool == true { d.removeObject(forKey: BG.store); replyHandler(["ok": true], nil); return }
+            let keepLast = max((cur["last"] as? Int) ?? 0, (n["last"] as? NSNumber)?.intValue ?? 0)
+            for (k, v) in n { cur[k] = v }
+            cur["last"] = keepLast
+            cur["changed"] = false
+            d.set(cur, forKey: BG.store)
+            BG.schedule()
+            replyHandler(["ok": true], nil); return
+        }
+        var out: [String: Any] = ["s": cur]
+        if let o = d.string(forKey: "formaOpen") { out["open"] = o; d.removeObject(forKey: "formaOpen") }
+        if cur["changed"] as? Bool == true { cur["changed"] = false; d.set(cur, forKey: BG.store) }
+        replyHandler(out, nil)
+    }
+}
+
+// Aggiornamento della pagina da GitHub, senza Mac: {a:'check'} scarica, {a:'ok'} conferma l'avvio riuscito
+final class UpdBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let src = URL(string: "https://raw.githubusercontent.com/carmelombardo-arch/Forma/main/index.html")!
+    static var cacheURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("www-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("index.html")
+    }
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        if (b["a"] as? String) == "ok" { UserDefaults.standard.set(0, forKey: "cacheBoot"); replyHandler(["ok": true], nil); return }
+        var r = URLRequest(url: UpdBridge.src, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        r.setValue("Forma", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: r) { data, resp, _ in
+            var out: [String: Any] = ["updated": false]
+            if let data = data, (resp as? HTTPURLResponse)?.statusCode == 200, data.count > 100_000,
+               let txt = String(data: data, encoding: .utf8), txt.contains("<title>Forma</title>"), txt.contains("const REL=") {
+                let current = (try? Data(contentsOf: UpdBridge.cacheURL)) ?? (try? Data(contentsOf: Bundle.main.url(forResource: "www", withExtension: nil)!.appendingPathComponent("index.html")))
+                if current != data {
+                    do { try data.write(to: UpdBridge.cacheURL, options: .atomic); UserDefaults.standard.set(0, forKey: "cacheBoot"); out["updated"] = true } catch {}
+                }
+            }
+            DispatchQueue.main.async { replyHandler(out, nil) }
+        }.resume()
+    }
 }
 
 // Serve i file dell'app da forma://app/ così localStorage ha un'origine stabile
@@ -40,7 +165,12 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
         guard let url = task.request.url else { return }
         var p = url.path
         if p.isEmpty || p == "/" { p = "/index.html" }
-        let file = base.appendingPathComponent(String(p.dropFirst()))
+        var file = base.appendingPathComponent(String(p.dropFirst()))
+        if p == "/index.html", FileManager.default.fileExists(atPath: UpdBridge.cacheURL.path) {
+            let d = UserDefaults.standard, n = d.integer(forKey: "cacheBoot")
+            if n >= 2 { try? FileManager.default.removeItem(at: UpdBridge.cacheURL); d.set(0, forKey: "cacheBoot") }
+            else { d.set(n + 1, forKey: "cacheBoot"); file = UpdBridge.cacheURL }
+        }
         guard let data = try? Data(contentsOf: file) else {
             task.didFailWithError(NSError(domain: "forma", code: 404)); return
         }
@@ -136,7 +266,16 @@ final class NotifyBridge: NSObject, WKScriptMessageHandlerWithReply, UNUserNotif
     override init() { super.init(); c.delegate = self }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler(notification.request.identifier == "rest" ? [] : [.banner, .sound])
+        let id = notification.request.identifier
+        completionHandler(id == "rest" || id.hasPrefix("chat") ? [] : [.banner, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if let g = response.notification.request.content.userInfo["group"] as? String, !g.isEmpty {
+            UserDefaults.standard.set(g, forKey: "formaOpen")
+            NotificationCenter.default.post(name: .formaLive, object: "open")
+        }
+        completionHandler()
     }
 
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
@@ -398,6 +537,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let ai = AIBridge()
     let scan = ScanBridge()
     let net = NetBridge()
+    let bg = BgBridge()
+    let upd = UpdBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -415,6 +556,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(ai, contentWorld: .page, name: "ai")
         cfg.userContentController.addScriptMessageHandler(scan, contentWorld: .page, name: "scan")
         cfg.userContentController.addScriptMessageHandler(net, contentWorld: .page, name: "net")
+        cfg.userContentController.addScriptMessageHandler(bg, contentWorld: .page, name: "bg")
+        cfg.userContentController.addScriptMessageHandler(upd, contentWorld: .page, name: "upd")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -430,7 +573,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         scan.vc = self
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
-            self?.web.evaluateJavaScript("window.liveDrain&&liveDrain()", completionHandler: nil)
+            self?.web.evaluateJavaScript("window.liveDrain&&liveDrain();window.bgAdopt&&bgAdopt()", completionHandler: nil)
         }
     }
 
