@@ -460,7 +460,7 @@ function lkR(){const m=Date.now()<lt;$('#lk').innerHTML=`<div style="font-size:2
 
 /* NOVITÀ: ad ogni aggiornamento pubblicato alzare REL di 1 e aggiungere una voce a NEWS con r=REL.
    Il banner compare alla prima apertura e poi ogni 10 aggiornamenti, con le voci uscite dall'ultima volta. */
-const REL=39,FORCE=31;
+const REL=40,FORCE=31;
 const NEWS=[
 {r:17,g:'💧',c:'#4cc3ff',t:'Acqua, integratori e passi',d:'Bicchieri da 250 ml, checklist giornaliera degli integratori e passi da Salute.'},
 {r:18,g:'▦',c:'#f5cf4a',t:'Riepilogo interattivo',d:'Ogni widget porta alla sua sezione o si apre con più dettagli. Lo scorrimento non salta più in alto.'},
@@ -483,7 +483,8 @@ const NEWS=[
 {r:36,g:'◷',c:'#f5cf4a',t:'Timer a telefono bloccato e notifiche',d:'Nell’app per iPhone il recupero compare sulla schermata di blocco e nella Dynamic Island, con Serie fatta e +15 s. Promemoria per allenamento, acqua, integratori e rinnovo, tutorial iniziale e transizioni più fluide.'},
 {r:37,g:'▥',c:'#1eeaef',t:'Codice a barre e Tereo sul telefono',d:'Nell’app per iPhone, in Cibo, scansioni le confezioni e i valori arrivano da Open Food Facts. Tereo usa l’IA di Apple quando il telefono la supporta. Nel Profilo puoi unire un backup senza perdere i dati.'},
 {r:38,g:'☻',c:'#ff4f7b',t:'Amici nell’app per iPhone',d:'Crea il tuo account Forma in Amici, fai un gruppo e invita gli amici con il codice: classifica con medaglie, attività, chat e promemoria condivisi. Peso, misure e pasti restano privati.'},
-{r:39,g:'✉',c:'#1eeaef',t:'Messaggi in arrivo',d:'Quando un amico scrive nella chat compare un banner in alto, in qualsiasi sezione: toccalo per rispondere. Nell’app per iPhone arrivano anche notifiche ad app chiusa, e gli aggiornamenti di Forma si scaricano da soli.'}];
+{r:39,g:'✉',c:'#1eeaef',t:'Messaggi in arrivo',d:'Quando un amico scrive nella chat compare un banner in alto, in qualsiasi sezione: toccalo per rispondere. Nell’app per iPhone arrivano anche notifiche ad app chiusa, e gli aggiornamenti di Forma si scaricano da soli.'},
+{r:40,g:'✓',c:'#b6f23a',t:'Correzioni ai messaggi',d:'Controllo dei nuovi messaggi più affidabile e una riga di stato in fondo alla sezione Amici.'}];
 function nwShow(){try{if(LK||V==='setup'||!ready)return;if(!S.pf||!S.pf.ok){S.nl=REL;return}const last=S.nl==null?0:S.nl;if(S.nl!=null&&REL-S.nl<10&&S.nl>=FORCE)return;const it=NEWS.filter(n=>n.r>last&&n.r<=REL).slice(-10);if(!it.length){S.nl=REL;save();return}const o=$('#nw');if(!o||o.classList.contains('on'))return;o.innerHTML=`<div class="sh"><div class="gr"></div><h2>Novità di <b>Forma</b></h2><div class="ns">Gli ultimi ${it.length} aggiornamenti</div><div class="ls">${it.map(n=>`<div class="rw"><div class="ic" style="background:${n.c}">${e(n.g)}</div><div><b>${e(n.t)}</b><span>${e(n.d)}</span></div></div>`).join('')}</div><button class="go" onclick="A.nwx()">Continua</button></div>`;o.style.display='flex';requestAnimationFrame(()=>requestAnimationFrame(()=>o.classList.add('on')))}catch(x){}}
 
 const ssLink=i=>!!(W&&W.ex&&W.ex[i]&&W.ex[i].ss&&i<W.ex.length-1);
@@ -1055,7 +1056,7 @@ if(!SBS)return `<h1>Amici</h1>${sub}<div class="card"><div class="lb">Il tuo acc
 if(!FN.loaded&&!FN.busy&&!FN.err){FN.busy=1;fnLoad().finally(()=>{FN.busy=0;R()})}
 const gs=FN.groups,g=gs[FN.g];
 const join=`<div class="card"><div class="lb">Crea un gruppo</div><div class="rw"><input id="fng" placeholder="Nome del gruppo"><button class="gh" style="flex:none" onclick="fnNew()">Crea</button></div><div class="lb" style="margin-top:14px">Entra con un codice</div><div class="rw"><input id="fnj" placeholder="Codice di 6 caratteri" autocapitalize="characters"><button class="gh" style="flex:none" onclick="fnJoin()">Entra</button></div>${FN.err?`<p style="color:#fa114f;margin:8px 0 0">${e(FN.err)}</p>`:''}</div>`;
-const foot=`<p class="mu sm2" style="text-align:center;margin-top:18px">Account: ${e(SBS.email||'')} · <a href="#" onclick="sbOut();return false" style="color:var(--ac)">Esci</a></p>`;
+const foot=`<p class="mu sm2" style="text-align:center;margin-top:18px">Account: ${e(SBS.email||'')} · <a href="#" onclick="sbOut();return false" style="color:var(--ac)">Esci</a></p><p class="mu" style="text-align:center;font-size:11px;opacity:.6">Versione ${REL} · messaggi: ${CW.at?new Date(CW.at).toLocaleTimeString('it-IT'):'mai'} · ultimo ${CW.last} · ${e(CW.d||'')}${document.hidden?' · nascosta':''}</p>`;
 if(!gs.length)return `<h1>Amici</h1>${sub}${FN.busy?'<p class="mu">Carico…</p>':join}${foot}`;
 const chips=`<div class="chips">${gs.map((x,i)=>`<button class="chip ${i===FN.g?'on':''}" onclick="FN.g=${i};FR.mem=[];FN.chat=[];FN.act=[];FN.rem=[];R();fnGroup().then(R)">${e(x.name)}</button>`).join('')}<button class="chip ${FN.g===-1?'on':''}" onclick="FN.g=-1;R()">+ Gruppo</button></div>`;
 if(FN.g===-1)return `<h1>Amici</h1>${chips}${join}${foot}`;
@@ -1086,12 +1087,12 @@ async function bgAdopt(){const b=NB('bg');if(!b||!SBN())return;let r;try{r=await
 function openChat(gid){if(!SBS)return;const go=()=>{const i=FN.groups.findIndex(g=>g.id===gid);FN.g=i<0?0:i;FN.tab='c';V='friends';R();fnGroup().then(()=>{R();const l=$('#fnc');if(l)l.scrollTop=l.scrollHeight})};if(LK){const t=setInterval(()=>{if(!LK){clearInterval(t);go()}},500)}else go()}
 function banHide(){const b=$('#ban');if(b)b.classList.remove('on')}
 function banShow(ms){const b=$('#ban');if(!b||!ms.length)return;const m=ms[ms.length-1],g=FN.groups.find(x=>x.id===m.group_id),n=FN.names[m.user_id]||'Atleta';b.innerHTML=`<div class="bi">${avt(n,38)}<div class="g1" style="min-width:0"><div style="display:flex;justify-content:space-between;gap:8px"><b style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${e(n)}</b><span class="mu sm2" style="white-space:nowrap">${e(g?g.name:'')}${ms.length>1?' · '+ms.length+' nuovi':''}</span></div><div class="bt">${e(m.body)}</div></div></div>`;b.onclick=()=>{banHide();openChat(m.group_id)};b.classList.add('on');hap('light');clearTimeout(b._t);b._t=setTimeout(banHide,5000)}
-async function chatWatch(force){if(!SBN()||!SBS||document.hidden||CW.busy)return;if(!force&&Date.now()-CW.t<10000)return;CW.t=Date.now();CW.busy=1;try{if(!FN.groups.length)FN.groups=await sb('/rest/v1/groups?select=id,name,code,owner&order=created_at')||[];const gs=FN.groups.map(g=>g.id);if(!gs.length)return;const q='/rest/v1/messages?select=id,group_id,user_id,body,created_at&group_id=in.('+gs.join(',')+')';
+async function chatWatch(force){if(!SBN()||!SBS||CW.busy)return;if(!force&&Date.now()-CW.t<10000)return;CW.t=Date.now();CW.busy=1;CW.d='controllo';try{if(!FN.groups.length)FN.groups=await sb('/rest/v1/groups?select=id,name,code,owner&order=created_at')||[];const gs=FN.groups.map(g=>g.id);if(!gs.length)return;const q='/rest/v1/messages?select=id,group_id,user_id,body,created_at&group_id=in.('+gs.join(',')+')';
 if(!CW.last){const r=await sb(q+'&order=id.desc&limit=1');CW.last=r&&r[0]?r[0].id:0;if(!CW.last)CW.last=-1;clSave();bgSync();return}
 const ms=await sb(q+'&id=gt.'+Math.max(0,CW.last)+'&order=id&limit=20')||[];if(!ms.length)return;CW.last=ms[ms.length-1].id;clSave();
 const others=ms.filter(m=>m.user_id!==SBS.uid),unk=[...new Set(others.map(m=>m.user_id).filter(u=>!FN.names[u]))];if(unk.length){const pr=await sb('/rest/v1/profiles?select=id,nick&id=in.('+unk.join(',')+')')||[];pr.forEach(p=>FN.names[p.id]=p.nick)}
 const g=FN.groups[FN.g],inChat=V==='friends'&&FN.tab==='c'&&g;if(inChat){const add=ms.filter(m=>m.group_id===g.id&&!FN.chat.some(c=>c.id===m.id));if(add.length){FN.chat.push(...add);R();const l=$('#fnc');if(l)l.scrollTop=l.scrollHeight}}
-const show=others.filter(m=>!(inChat&&m.group_id===g.id));if(show.length&&!LK)banShow(show);bgSync()}catch(x){}finally{CW.busy=0}}
+const show=others.filter(m=>!(inChat&&m.group_id===g.id));CW.d='nuovi '+ms.length+', da altri '+others.length+', mostrati '+show.length;if(show.length&&!LK)banShow(show);bgSync()}catch(x){CW.d='errore: '+(x&&x.message||x)}finally{CW.busy=0;CW.at=Date.now()}}
 setInterval(()=>chatWatch(false),3000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){bgAdopt().then(()=>chatWatch(true))}});
 {const o=sbSet;sbSet=function(){const r=o.apply(this,arguments);setTimeout(bgSync,500);return r}}
