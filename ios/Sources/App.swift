@@ -1,6 +1,7 @@
 import UIKit
 import WebKit
 import HealthKit
+import LocalAuthentication
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -104,10 +105,30 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
+// Ponte Face ID / Touch ID: {a:'check'} -> {ok,type}; {a:'auth',reason} -> {ok}
+final class BioBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let body = message.body as? [String: Any] ?? [:]
+        let ctx = LAContext()
+        var err: NSError?
+        let can = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err)
+        let type = ctx.biometryType == .touchID ? "touchID" : "faceID"
+        if (body["a"] as? String) == "check" {
+            replyHandler(["ok": can, "type": type, "err": can ? "" : (err?.localizedDescription ?? "non disponibile")], nil); return
+        }
+        guard can else { replyHandler(["ok": false, "err": err?.localizedDescription ?? "non disponibile"], nil); return }
+        ctx.localizedFallbackTitle = "Usa il PIN"
+        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: (body["reason"] as? String) ?? "Sblocca Forma") { ok, e in
+            DispatchQueue.main.async { replyHandler(["ok": ok, "err": ok ? "" : (e?.localizedDescription ?? "")], nil) }
+        }
+    }
+}
+
 final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     var web: WKWebView!
     let handler = SchemeHandler()
     let health = HealthBridge()
+    let bio = BioBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -118,6 +139,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         let cfg = WKWebViewConfiguration()
         cfg.setURLSchemeHandler(handler, forURLScheme: "forma")
         cfg.userContentController.addScriptMessageHandler(health, contentWorld: .page, name: "health")
+        cfg.userContentController.addScriptMessageHandler(bio, contentWorld: .page, name: "bio")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []

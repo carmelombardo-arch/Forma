@@ -35,6 +35,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
         NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
         NSHealthUpdateUsageDescription: Forma non scrive dati in Salute.
+        NSFaceIDUsageDescription: Forma usa Face ID per sbloccare l’app al posto del PIN.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma
