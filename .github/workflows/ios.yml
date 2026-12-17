@@ -31,11 +31,16 @@ jobs:
           zip -qry Forma.ipa Payload
           mkdir -p pkg && cp Forma.ipa ISTRUZIONI.txt pkg/
           cd pkg && zip -qr ../Forma-installer.zip .
+      - name: Salva lo zip tra gli artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Forma-installer
+          path: ios/pkg/
       - name: Pubblica la release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest ios/Forma-installer.zip ios/Forma.ipa \
-            --title "Forma per iPhone" \
-            --notes "Scarica Forma-installer.zip: contiene Forma.ipa e le istruzioni per installarla."
+          gh release delete latest --yes --cleanup-tag >/dev/null 2>&1 || true
+          if ! out=$(gh release create latest ios/Forma-installer.zip ios/Forma.ipa --target "$GITHUB_SHA" --title "Forma per iPhone" --notes "Scarica Forma-installer.zip: contiene Forma.ipa e le istruzioni per installarla." 2>&1); then
+            echo "::error::$(echo "$out" | tr '\n' ' ')"; exit 1
+          fi
