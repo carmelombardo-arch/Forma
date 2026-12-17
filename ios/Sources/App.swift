@@ -164,6 +164,19 @@ final class NotifyBridge: NSObject, WKScriptMessageHandlerWithReply, UNUserNotif
             dc.minute = (b["min"] as? NSNumber)?.intValue ?? 0
             if let wd = (b["weekday"] as? NSNumber)?.intValue { dc.weekday = wd }
             c.add(UNNotificationRequest(identifier: id, content: content(), trigger: UNCalendarNotificationTrigger(dateMatching: dc, repeats: true))) { e in done(["ok": e == nil]) }
+        case "expiry":
+            // Data di scadenza del profilo di firma (7 giorni con l'Apple ID gratuito)
+            var exp: Double = 0
+            if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+               let d = try? Data(contentsOf: url),
+               let txt = String(data: d, encoding: .isoLatin1),
+               let r1 = txt.range(of: "<plist"), let r2 = txt.range(of: "</plist>"),
+               let pd = String(txt[r1.lowerBound..<r2.upperBound]).data(using: .isoLatin1),
+               let pl = try? PropertyListSerialization.propertyList(from: pd, format: nil) as? [String: Any],
+               let e = pl["ExpirationDate"] as? Date {
+                exp = e.timeIntervalSince1970 * 1000
+            }
+            done(["exp": exp])
         case "cancel":
             let ids = (b["ids"] as? [String]) ?? [id]
             c.removePendingNotificationRequests(withIdentifiers: ids)
