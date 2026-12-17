@@ -268,9 +268,9 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 continue
             }
-            guard let k = it["k"] as? String, let (tid, unit) = units[k], let t = HKObjectType.quantityType(forIdentifier: tid),
+            guard let k = it["k"] as? String, let pair = units[k], let t = HKObjectType.quantityType(forIdentifier: pair.0),
                   let v = (it["v"] as? NSNumber)?.doubleValue else { continue }
-            let sample = HKQuantitySample(type: t, quantity: HKQuantity(unit: unit, doubleValue: v), start: start, end: max(end, start), metadata: meta)
+            let sample = HKQuantitySample(type: t, quantity: HKQuantity(unit: pair.1, doubleValue: v), start: start, end: max(end, start), metadata: meta)
             group.enter()
             store.save(sample) { ok, _ in mark(ok); group.leave() }
         }
