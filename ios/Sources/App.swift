@@ -6,6 +6,9 @@ import UserNotifications
 import ActivityKit
 import VisionKit
 import BackgroundTasks
+import AVFoundation
+import Vision
+import CoreLocation
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -13,6 +16,7 @@ import FoundationModels
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        _ = GymMonitor.shared
         BGTaskScheduler.shared.register(forTaskWithIdentifier: BG.id, using: nil) { t in
             if let t = t as? BGAppRefreshTask { BG.run(t) } else { t.setTaskCompleted(success: false) }
         }
@@ -194,6 +198,17 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
         let reply: ([String: Any]) -> Void = { r in DispatchQueue.main.async { replyHandler(r, nil) } }
         guard HKHealthStore.isHealthDataAvailable() else { reply(["err": "Salute non è disponibile su questo dispositivo"]); return }
         let body = message.body as? [String: Any] ?? [:]
+        if (body["a"] as? String) == "wperm" {
+            store.requestAuthorization(toShare: HealthBridge.shareTypes, read: nil) { ok, err in
+                let st = self.store.authorizationStatus(for: HKObjectType.workoutType())
+                reply(["ok": ok && st == .sharingAuthorized, "err": err?.localizedDescription ?? ""])
+            }
+            return
+        }
+        if (body["a"] as? String) == "write" {
+            write((body["items"] as? [[String: Any]]) ?? [], reply)
+            return
+        }
         let days = max(1, min(365, (body["days"] as? NSNumber)?.intValue ?? 30))
         guard let steps = HKObjectType.quantityType(forIdentifier: .stepCount),
               let mass = HKObjectType.quantityType(forIdentifier: .bodyMass),
@@ -202,6 +217,64 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
             if !ok { reply(["err": err?.localizedDescription ?? "accesso negato"]); return }
             self.collect(days: days, steps: steps, mass: mass, fat: fat) { lines in reply(["txt": lines.joined(separator: "\n")]) }
         }
+    }
+
+    static var shareTypes: Set<HKSampleType> {
+        var s: Set<HKSampleType> = [HKObjectType.workoutType()]
+        let ids: [HKQuantityTypeIdentifier] = [.bodyMass, .bodyFatPercentage, .dietaryEnergyConsumed, .dietaryProtein, .dietaryCarbohydrates, .dietaryFatTotal, .dietaryWater, .activeEnergyBurned]
+        for i in ids { if let t = HKObjectType.quantityType(forIdentifier: i) { s.insert(t) } }
+        return s
+    }
+
+    // Scrive in Salute senza doppioni: ogni voce ha un identificativo e una versione,
+    // e Salute sostituisce la voce precedente con lo stesso identificativo.
+    func write(_ items: [[String: Any]], _ reply: @escaping ([String: Any]) -> Void) {
+        let group = DispatchGroup()
+        var okN = 0, errN = 0
+        let lock = NSLock()
+        func mark(_ ok: Bool) { lock.lock(); if ok { okN += 1 } else { errN += 1 }; lock.unlock() }
+        let units: [String: (HKQuantityTypeIdentifier, HKUnit)] = [
+            "kcal": (.dietaryEnergyConsumed, .kilocalorie()), "prot": (.dietaryProtein, .gram()), "carb": (.dietaryCarbohydrates, .gram()),
+            "fat": (.dietaryFatTotal, .gram()), "water": (.dietaryWater, .literUnit(with: .milli)), "weight": (.bodyMass, .gramUnit(with: .kilo)), "bf": (.bodyFatPercentage, .percent())]
+        let acts: [String: HKWorkoutActivityType] = [
+            "strength": .traditionalStrengthTraining, "run": .running, "tread": .running, "trail": .running, "walk": .walking, "incw": .walking, "hike": .hiking,
+            "bike": .cycling, "mtb": .cycling, "stat": .cycling, "spin": .cycling, "ell": .elliptical, "row": .rowing, "stair": .stairClimbing, "ski": .crossCountrySkiing,
+            "swim": .swimming, "rope": .jumpRope, "hiit": .highIntensityIntervalTraining, "circ": .mixedCardio, "box": .boxing, "dance": .cardioDance]
+        for it in items {
+            let id = (it["id"] as? String) ?? UUID().uuidString
+            let ver = (it["ver"] as? NSNumber) ?? NSNumber(value: Int(Date().timeIntervalSince1970))
+            let meta: [String: Any] = [HKMetadataKeySyncIdentifier: id, HKMetadataKeySyncVersion: ver, HKMetadataKeyWasUserEntered: true]
+            let start = Date(timeIntervalSince1970: ((it["start"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970 * 1000) / 1000)
+            let end = Date(timeIntervalSince1970: ((it["end"] as? NSNumber)?.doubleValue ?? start.timeIntervalSince1970 * 1000) / 1000)
+            if (it["t"] as? String) == "w" {
+                let conf = HKWorkoutConfiguration()
+                conf.activityType = acts[(it["kind"] as? String) ?? "strength"] ?? .other
+                let b = HKWorkoutBuilder(healthStore: store, configuration: conf, device: .local())
+                group.enter()
+                b.beginCollection(withStart: start) { ok, _ in
+                    guard ok else { mark(false); group.leave(); return }
+                    let kcal = (it["kcal"] as? NSNumber)?.doubleValue ?? 0
+                    let finish = {
+                        b.addMetadata(meta) { _, _ in
+                            b.endCollection(withEnd: end) { _, _ in
+                                b.finishWorkout { w, _ in mark(w != nil); group.leave() }
+                            }
+                        }
+                    }
+                    if kcal > 0, let t = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
+                        let q = HKQuantitySample(type: t, quantity: HKQuantity(unit: .kilocalorie(), doubleValue: kcal), start: start, end: end)
+                        b.add([q]) { _, _ in finish() }
+                    } else { finish() }
+                }
+                continue
+            }
+            guard let k = it["k"] as? String, let (tid, unit) = units[k], let t = HKObjectType.quantityType(forIdentifier: tid),
+                  let v = (it["v"] as? NSNumber)?.doubleValue else { continue }
+            let sample = HKQuantitySample(type: t, quantity: HKQuantity(unit: unit, doubleValue: v), start: start, end: max(end, start), metadata: meta)
+            group.enter()
+            store.save(sample) { ok, _ in mark(ok); group.leave() }
+        }
+        group.notify(queue: .global()) { reply(["ok": okN, "err": errN]) }
     }
 
     func collect(days: Int, steps: HKQuantityType, mass: HKQuantityType, fat: HKQuantityType, done: @escaping ([String]) -> Void) {
@@ -271,7 +344,10 @@ final class NotifyBridge: NSObject, WKScriptMessageHandlerWithReply, UNUserNotif
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let g = response.notification.request.content.userInfo["group"] as? String, !g.isEmpty {
+        if (response.notification.request.content.userInfo["open"] as? String) == "gym" {
+            UserDefaults.standard.set("gym", forKey: "formaOpen")
+            NotificationCenter.default.post(name: .formaLive, object: "open")
+        } else if let g = response.notification.request.content.userInfo["group"] as? String, !g.isEmpty {
             UserDefaults.standard.set(g, forKey: "formaOpen")
             NotificationCenter.default.post(name: .formaLive, object: "open")
         }
@@ -539,6 +615,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let net = NetBridge()
     let bgBridge = BgBridge()
     let upd = UpdBridge()
+    let reps = RepBridge()
+    let gym = GymBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -558,6 +636,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(net, contentWorld: .page, name: "net")
         cfg.userContentController.addScriptMessageHandler(bgBridge, contentWorld: .page, name: "bg")
         cfg.userContentController.addScriptMessageHandler(upd, contentWorld: .page, name: "upd")
+        cfg.userContentController.addScriptMessageHandler(reps, contentWorld: .page, name: "reps")
+        cfg.userContentController.addScriptMessageHandler(gym, contentWorld: .page, name: "gym")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -571,6 +651,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         web.navigationDelegate = self
         view.addSubview(web)
         scan.vc = self
+        reps.vc = self
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.liveDrain&&liveDrain();window.bgAdopt&&bgAdopt()", completionHandler: nil)
@@ -622,5 +703,376 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         a.addAction(UIAlertAction(title: "Annulla", style: .cancel) { _ in completionHandler(nil) })
         a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(a.textFields?.first?.text) })
         present(a, animated: true)
+    }
+}
+
+// MARK: - Coach del movimento: conta ripetizioni con la fotocamera
+final class RepCoachVC: UIViewController, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let kind: String
+    let exName: String
+    var onDone: (([String: Any]) -> Void)?
+    private let session = AVCaptureSession()
+    private let preview = AVCaptureVideoPreviewLayer()
+    private let bones = CAShapeLayer()
+    private let joints = CAShapeLayer()
+    private let countLbl = UILabel(), tipLbl = UILabel(), nameLbl = UILabel(), stateLbl = UILabel()
+    private let q = DispatchQueue(label: "forma.pose")
+    private let speech = AVSpeechSynthesizer()
+    private var front = true
+    private var frame = 0
+    private var reps = 0
+    private var down = false
+    private var curMin: Double = 999, curMax: Double = 0
+    private var depths: [Double] = []
+    private var tipCount: [String: Int] = [:]
+    private var lastTip = Date.distantPast
+    private var lastSeen = Date.distantPast
+    private let yellow = UIColor(red: 0.961, green: 0.812, blue: 0.290, alpha: 1)
+
+    init(kind: String, name: String) { self.kind = kind; self.exName = name; super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError() }
+    override var prefersStatusBarHidden: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        preview.session = session
+        preview.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(preview)
+        for l in [bones, joints] { l.fillColor = UIColor.clear.cgColor; view.layer.addSublayer(l) }
+        bones.strokeColor = yellow.withAlphaComponent(0.85).cgColor
+        bones.lineWidth = 4; bones.lineCap = .round
+        joints.fillColor = UIColor.white.cgColor
+
+        nameLbl.text = exName.uppercased()
+        nameLbl.font = .systemFont(ofSize: 15, weight: .heavy); nameLbl.textColor = yellow
+        countLbl.text = "0"
+        countLbl.font = .monospacedDigitSystemFont(ofSize: 96, weight: .black); countLbl.textColor = .white
+        countLbl.layer.shadowOpacity = 0.6; countLbl.layer.shadowRadius = 8; countLbl.layer.shadowOffset = .zero
+        tipLbl.font = .systemFont(ofSize: 18, weight: .semibold); tipLbl.textColor = .white
+        tipLbl.numberOfLines = 2; tipLbl.textAlignment = .center
+        tipLbl.text = "Mettiti di lato, a figura intera"
+        stateLbl.font = .systemFont(ofSize: 13, weight: .medium); stateLbl.textColor = UIColor.white.withAlphaComponent(0.7)
+        stateLbl.text = "Cerco il corpo…"
+
+        let done = pill("Fine", bg: yellow, fg: .black)
+        done.addAction(UIAction { [weak self] _ in self?.finish() }, for: .touchUpInside)
+        let flip = pill("Gira", bg: UIColor.white.withAlphaComponent(0.18), fg: .white)
+        flip.addAction(UIAction { [weak self] _ in self?.flip() }, for: .touchUpInside)
+        let reset = pill("Azzera", bg: UIColor.white.withAlphaComponent(0.18), fg: .white)
+        reset.addAction(UIAction { [weak self] _ in self?.resetCount() }, for: .touchUpInside)
+
+        let top = UIStackView(arrangedSubviews: [nameLbl, stateLbl]); top.axis = .vertical; top.alignment = .center; top.spacing = 4
+        let row = UIStackView(arrangedSubviews: [reset, flip, done]); row.spacing = 10; row.distribution = .fillEqually
+        let bottom = UIStackView(arrangedSubviews: [countLbl, tipLbl, row]); bottom.axis = .vertical; bottom.alignment = .center; bottom.spacing = 12
+        row.widthAnchor.constraint(equalToConstant: 330).isActive = true
+        let grad = UIView(); grad.backgroundColor = UIColor.black.withAlphaComponent(0.35); grad.layer.cornerRadius = 28
+        for v in [grad, top, bottom] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+        NSLayoutConstraint.activate([
+            top.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            top.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bottom.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            bottom.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            bottom.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            grad.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            grad.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+            grad.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -10),
+            grad.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -10),
+        ])
+        AVCaptureDevice.requestAccess(for: .video) { ok in
+            DispatchQueue.main.async {
+                if ok { self.q.async { self.configure() } }
+                else { self.tipLbl.text = "Consenti la fotocamera a Forma nelle Impostazioni" }
+            }
+        }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.duckOthers, .mixWithOthers])
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); preview.frame = view.bounds; bones.frame = view.bounds; joints.frame = view.bounds }
+
+    private func pill(_ t: String, bg: UIColor, fg: UIColor) -> UIButton {
+        var c = UIButton.Configuration.filled()
+        c.title = t; c.baseBackgroundColor = bg; c.baseForegroundColor = fg; c.cornerStyle = .capsule
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = .systemFont(ofSize: 17, weight: .bold); return a }
+        let b = UIButton(configuration: c); b.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        return b
+    }
+
+    private func configure() {
+        session.beginConfiguration()
+        session.sessionPreset = .hd1280x720
+        session.inputs.forEach { session.removeInput($0) }
+        if session.outputs.isEmpty {
+            let out = AVCaptureVideoDataOutput()
+            out.alwaysDiscardsLateVideoFrames = true
+            out.setSampleBufferDelegate(self, queue: q)
+            if session.canAddOutput(out) { session.addOutput(out) }
+        }
+        if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back),
+           let inp = try? AVCaptureDeviceInput(device: dev), session.canAddInput(inp) { session.addInput(inp) }
+        if let c = (session.outputs.first as? AVCaptureVideoDataOutput)?.connection(with: .video) {
+            if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
+            if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = front }
+        }
+        session.commitConfiguration()
+        if !session.isRunning { session.startRunning() }
+    }
+
+    private func flip() { front.toggle(); q.async { self.configure() } }
+    private func resetCount() { reps = 0; depths = []; tipCount = [:]; down = false; curMin = 999; curMax = 0; countLbl.text = "0" }
+
+    private func say(_ t: String) {
+        let u = AVSpeechUtterance(string: t)
+        u.voice = AVSpeechSynthesisVoice(language: "it-IT"); u.rate = 0.52
+        speech.speak(u)
+    }
+
+    private func tip(_ t: String) {
+        tipCount[t, default: 0] += 1
+        guard Date().timeIntervalSince(lastTip) > 4 else { return }
+        lastTip = Date()
+        DispatchQueue.main.async { self.tipLbl.text = t; UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+        say(t)
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        frame += 1
+        if frame % 2 != 0 { return }
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let req = VNDetectHumanBodyPoseRequest()
+        try? VNImageRequestHandler(cvPixelBuffer: pb, orientation: .up).perform([req])
+        guard let obs = req.results?.first, let pts = try? obs.recognizedPoints(.all) else {
+            if Date().timeIntervalSince(lastSeen) > 2 { DispatchQueue.main.async { self.stateLbl.text = "Cerco il corpo…"; self.bones.path = nil; self.joints.path = nil } }
+            return
+        }
+        var p: [VNHumanBodyPoseObservation.JointName: CGPoint] = [:]
+        for (k, v) in pts where v.confidence > 0.3 { p[k] = v.location }
+        lastSeen = Date()
+        let w = CGFloat(CVPixelBufferGetWidth(pb)), h = CGFloat(CVPixelBufferGetHeight(pb))
+        DispatchQueue.main.async { self.draw(p, imgW: w, imgH: h) }
+        evaluate(p)
+    }
+
+    private func toView(_ pt: CGPoint, imgW: CGFloat, imgH: CGFloat) -> CGPoint {
+        let vb = view.bounds, s = max(vb.width / imgW, vb.height / imgH)
+        let dw = imgW * s, dh = imgH * s
+        return CGPoint(x: (vb.width - dw) / 2 + pt.x * dw, y: (vb.height - dh) / 2 + (1 - pt.y) * dh)
+    }
+
+    private func draw(_ p: [VNHumanBodyPoseObservation.JointName: CGPoint], imgW: CGFloat, imgH: CGFloat) {
+        let pairs: [(VNHumanBodyPoseObservation.JointName, VNHumanBodyPoseObservation.JointName)] = [
+            (.leftShoulder, .rightShoulder), (.leftShoulder, .leftElbow), (.leftElbow, .leftWrist), (.rightShoulder, .rightElbow), (.rightElbow, .rightWrist),
+            (.leftShoulder, .leftHip), (.rightShoulder, .rightHip), (.leftHip, .rightHip), (.leftHip, .leftKnee), (.leftKnee, .leftAnkle), (.rightHip, .rightKnee), (.rightKnee, .rightAnkle), (.neck, .nose)]
+        let b = UIBezierPath(), j = UIBezierPath()
+        for (a, c) in pairs { if let pa = p[a], let pc = p[c] { b.move(to: toView(pa, imgW: imgW, imgH: imgH)); b.addLine(to: toView(pc, imgW: imgW, imgH: imgH)) } }
+        for (_, v) in p { let q = toView(v, imgW: imgW, imgH: imgH); j.append(UIBezierPath(ovalIn: CGRect(x: q.x - 5, y: q.y - 5, width: 10, height: 10))) }
+        bones.path = b.cgPath; joints.path = j.cgPath
+        stateLbl.text = p.count > 8 ? "Ti vedo: \(reps) ripetizioni" : "Avvicinati o allontanati: ti vedo poco"
+    }
+
+    private func ang(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint) -> Double {
+        let v1 = CGVector(dx: a.x - b.x, dy: a.y - b.y), v2 = CGVector(dx: c.x - b.x, dy: c.y - b.y)
+        let d = Double(v1.dx * v2.dx + v1.dy * v2.dy), n = Double(hypot(v1.dx, v1.dy) * hypot(v2.dx, v2.dy))
+        guard n > 0 else { return 180 }
+        return acos(max(-1, min(1, d / n))) * 180 / .pi
+    }
+
+    // Angolo del lato più visibile
+    private func side(_ p: [VNHumanBodyPoseObservation.JointName: CGPoint], _ l: [VNHumanBodyPoseObservation.JointName], _ r: [VNHumanBodyPoseObservation.JointName]) -> Double? {
+        let la = l.compactMap { p[$0] }, ra = r.compactMap { p[$0] }
+        if la.count == 3 && ra.count == 3 { return min(ang(la[0], la[1], la[2]), ang(ra[0], ra[1], ra[2])) }
+        if la.count == 3 { return ang(la[0], la[1], la[2]) }
+        if ra.count == 3 { return ang(ra[0], ra[1], ra[2]) }
+        return nil
+    }
+
+    private func torsoLean(_ p: [VNHumanBodyPoseObservation.JointName: CGPoint]) -> Double? {
+        guard let s = p[.leftShoulder] ?? p[.rightShoulder], let h = p[.leftHip] ?? p[.rightHip] else { return nil }
+        let dx = Double(s.x - h.x), dy = Double(s.y - h.y)
+        return abs(atan2(dx, dy) * 180 / .pi)
+    }
+
+    private func evaluate(_ p: [VNHumanBodyPoseObservation.JointName: CGPoint]) {
+        let knee = side(p, [.leftHip, .leftKnee, .leftAnkle], [.rightHip, .rightKnee, .rightAnkle])
+        let elbow = side(p, [.leftShoulder, .leftElbow, .leftWrist], [.rightShoulder, .rightElbow, .rightWrist])
+        var v: Double?
+        var lowT = 0.0, highT = 0.0, invert = false
+        switch kind {
+        case "squat": v = knee; lowT = 110; highT = 160
+        case "affondi": v = knee; lowT = 110; highT = 155
+        case "piegamenti": v = elbow; lowT = 100; highT = 150
+        case "curl": v = elbow; lowT = 60; highT = 140; invert = false
+        case "press": v = elbow; lowT = 100; highT = 155
+        default: v = knee; lowT = 110; highT = 160
+        }
+        _ = invert
+        guard let a = v else { return }
+        curMin = min(curMin, a); curMax = max(curMax, a)
+        if !down && a < lowT { down = true; curMin = a; onBottom(p) }
+        else if down && a > highT {
+            down = false
+            reps += 1
+            depths.append(curMin)
+            let n = reps
+            DispatchQueue.main.async {
+                self.countLbl.text = "\(n)"
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                if self.tipLbl.text == "Mettiti di lato, a figura intera" { self.tipLbl.text = "Ottimo ritmo" }
+            }
+            say("\(n)")
+            checkDepth(curMin)
+            curMin = 999; curMax = a
+        }
+        if kind == "piegamenti", let s = p[.leftShoulder] ?? p[.rightShoulder], let h = p[.leftHip] ?? p[.rightHip], let an = p[.leftAnkle] ?? p[.rightAnkle] ?? p[.leftKnee] ?? p[.rightKnee] {
+            if ang(s, h, an) < 150 { tip("Tieni il corpo dritto, non abbassare i fianchi") }
+        }
+    }
+
+    private func onBottom(_ p: [VNHumanBodyPoseObservation.JointName: CGPoint]) {
+        if kind == "squat", let lean = torsoLean(p), lean > 55 { tip("Petto alto, busto meno inclinato") }
+        if kind == "press", let w = p[.leftWrist] ?? p[.rightWrist], let s = p[.leftShoulder] ?? p[.rightShoulder], w.y < s.y - 0.08 { tip("Parti con le mani all'altezza delle spalle") }
+    }
+
+    private func checkDepth(_ m: Double) {
+        switch kind {
+        case "squat": if m > 95 { tip("Scendi di più: cosce almeno parallele") }
+        case "affondi": if m > 100 { tip("Scendi di più, ginocchio dietro vicino a terra") }
+        case "piegamenti": if m > 90 { tip("Scendi di più con il petto") }
+        case "curl": if m > 50 { tip("Chiudi di più il braccio in alto") }
+        case "press": if m > 90 { tip("Riporta i manubri fino alle spalle") }
+        default: break
+        }
+    }
+
+    private func finish() {
+        session.stopRunning()
+        UIApplication.shared.isIdleTimerDisabled = false
+        let avg = depths.isEmpty ? 0 : depths.reduce(0, +) / Double(depths.count)
+        let tips = tipCount.sorted { $0.value > $1.value }.prefix(3).map { $0.key }
+        onDone?(["reps": reps, "avg": Int(avg.rounded()), "best": Int((depths.min() ?? 0).rounded()), "tips": tips])
+        dismiss(animated: true)
+    }
+}
+
+final class RepBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var vc: UIViewController?
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let c = RepCoachVC(kind: b["kind"] as? String ?? "squat", name: b["name"] as? String ?? "Esercizio")
+        c.modalPresentationStyle = .fullScreen
+        var replied = false
+        c.onDone = { r in if !replied { replied = true; replyHandler(r, nil) } }
+        DispatchQueue.main.async { self.vc?.present(c, animated: true) }
+    }
+}
+
+// MARK: - Check-in in palestra
+final class GymMonitor: NSObject, CLLocationManagerDelegate {
+    static let shared = GymMonitor()
+    static let regionId = "forma-gym"
+    let lm = CLLocationManager()
+    var pending: ((CLLocation?, String?) -> Void)?
+    override init() { super.init(); lm.delegate = self; lm.desiredAccuracy = kCLLocationAccuracyBest }
+
+    var cfg: [String: Any] { UserDefaults.standard.dictionary(forKey: "formaGym") ?? [:] }
+    static func today() -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date()) }
+
+    func authName() -> String {
+        switch lm.authorizationStatus {
+        case .authorizedAlways: return "sempre"
+        case .authorizedWhenInUse: return "uso"
+        case .denied, .restricted: return "negata"
+        default: return "mai"
+        }
+    }
+
+    func here(_ done: @escaping (CLLocation?, String?) -> Void) {
+        pending = done
+        if lm.authorizationStatus == .notDetermined { lm.requestWhenInUseAuthorization() }
+        else { lm.requestLocation() }
+    }
+
+    func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
+        if pending != nil, m.authorizationStatus == .authorizedWhenInUse || m.authorizationStatus == .authorizedAlways { m.requestLocation() }
+        else if pending != nil, m.authorizationStatus == .denied { pending?(nil, "Posizione negata: consentila in Impostazioni, App, Forma"); pending = nil }
+    }
+    func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) { pending?(locs.last, nil); pending = nil }
+    func locationManager(_ m: CLLocationManager, didFailWithError error: Error) { pending?(nil, "Posizione non disponibile, riprova all'aperto"); pending = nil }
+
+    func start(lat: Double, lon: Double, radius: Double) {
+        for r in lm.monitoredRegions where r.identifier == GymMonitor.regionId { lm.stopMonitoring(for: r) }
+        let reg = CLCircularRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lon), radius: min(max(radius, 100), 1000), identifier: GymMonitor.regionId)
+        reg.notifyOnEntry = true; reg.notifyOnExit = true
+        lm.startMonitoring(for: reg)
+        if lm.authorizationStatus != .authorizedAlways { lm.requestAlwaysAuthorization() }
+    }
+    func stop() { for r in lm.monitoredRegions where r.identifier == GymMonitor.regionId { lm.stopMonitoring(for: r) } }
+
+    private func notify(_ id: String, _ title: String, _ body: String) {
+        let c = UNMutableNotificationContent()
+        c.title = title; c.body = body; c.sound = .default; c.userInfo = ["open": "gym"]
+        if #available(iOS 15.0, *) { c.interruptionLevel = .timeSensitive }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
+    }
+
+    func locationManager(_ m: CLLocationManager, didEnterRegion region: CLRegion) {
+        guard region.identifier == GymMonitor.regionId else { return }
+        let d = UserDefaults.standard, t = GymMonitor.today()
+        d.set(Date().timeIntervalSince1970, forKey: "formaGymIn")
+        guard d.string(forKey: "formaGymNotified") != t else { return }
+        d.set(t, forKey: "formaGymNotified")
+        let wd = (Calendar.current.component(.weekday, from: Date()) + 5) % 7
+        let plan = (cfg["plan"] as? [String: String]) ?? [:]
+        let name = (cfg["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "palestra"
+        if (cfg["last"] as? String) == t {
+            notify("gymin", "Di nuovo in \(name)", "Oggi l'allenamento l'hai già fatto. Doppia seduta? Rispetto.")
+        } else if let s = plan[String(wd)] {
+            notify("gymin", "Sei in \(name) 💪", "Oggi tocca a \(s). Tocca per iniziare.")
+        } else {
+            notify("gymin", "Sei in \(name) 💪", "Oggi era riposo, ma visto che sei qui… tocca per allenarti.")
+        }
+    }
+
+    func locationManager(_ m: CLLocationManager, didExitRegion region: CLRegion) {
+        guard region.identifier == GymMonitor.regionId else { return }
+        let d = UserDefaults.standard, t = GymMonitor.today()
+        let since = Date().timeIntervalSince1970 - d.double(forKey: "formaGymIn")
+        guard since > 20 * 60, (cfg["last"] as? String) != t, d.string(forKey: "formaGymOut") != t else { return }
+        d.set(t, forKey: "formaGymOut")
+        notify("gymout", "Hai finito?", "Segna l'allenamento in Forma prima che arrivi il Premio merda 💩")
+    }
+}
+
+// {a:'here'} posizione attuale; {a:'set', lat, lon, r, name}; {a:'clear'}; {a:'plan', plan, last}; {a:'status'}
+final class GymBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let g = GymMonitor.shared, d = UserDefaults.standard
+        var cfg = d.dictionary(forKey: "formaGym") ?? [:]
+        switch b["a"] as? String ?? "" {
+        case "here":
+            g.here { loc, err in
+                if let l = loc { replyHandler(["lat": l.coordinate.latitude, "lon": l.coordinate.longitude, "acc": l.horizontalAccuracy], nil) }
+                else { replyHandler(["err": err ?? "Posizione non disponibile"], nil) }
+            }
+        case "set":
+            let lat = (b["lat"] as? NSNumber)?.doubleValue ?? 0, lon = (b["lon"] as? NSNumber)?.doubleValue ?? 0, r = (b["r"] as? NSNumber)?.doubleValue ?? 150
+            cfg["lat"] = lat; cfg["lon"] = lon; cfg["r"] = r; cfg["name"] = b["name"] as? String ?? ""
+            d.set(cfg, forKey: "formaGym")
+            g.start(lat: lat, lon: lon, radius: r)
+            replyHandler(["ok": true, "auth": g.authName()], nil)
+        case "clear":
+            g.stop(); d.removeObject(forKey: "formaGym")
+            replyHandler(["ok": true], nil)
+        case "plan":
+            if let p = b["plan"] as? [String: String] { cfg["plan"] = p }
+            if let l = b["last"] as? String { cfg["last"] = l }
+            if !cfg.isEmpty { d.set(cfg, forKey: "formaGym") }
+            replyHandler(["ok": true], nil)
+        default:
+            let on = g.lm.monitoredRegions.contains { $0.identifier == GymMonitor.regionId }
+            replyHandler(["auth": g.authName(), "on": on, "lat": cfg["lat"] ?? 0, "lon": cfg["lon"] ?? 0, "r": cfg["r"] ?? 0, "name": cfg["name"] ?? ""], nil)
+        }
     }
 }

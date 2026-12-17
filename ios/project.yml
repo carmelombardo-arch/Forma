@@ -39,6 +39,8 @@ targets:
         NSSupportsLiveActivities: true
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.carmelombardo.forma.refresh]
+        NSLocationWhenInUseUsageDescription: Forma usa la posizione per salvare dove si trova la tua palestra.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Forma riconosce quando arrivi in palestra e ti propone l'allenamento del giorno, anche ad app chiusa.
         NSFaceIDUsageDescription: Forma usa Face ID per sbloccare l’app al posto del PIN.
     settings:
       base:
