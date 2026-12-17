@@ -537,7 +537,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let ai = AIBridge()
     let scan = ScanBridge()
     let net = NetBridge()
-    let bg = BgBridge()
+    let bgBridge = BgBridge()
     let upd = UpdBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -556,7 +556,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(ai, contentWorld: .page, name: "ai")
         cfg.userContentController.addScriptMessageHandler(scan, contentWorld: .page, name: "scan")
         cfg.userContentController.addScriptMessageHandler(net, contentWorld: .page, name: "net")
-        cfg.userContentController.addScriptMessageHandler(bg, contentWorld: .page, name: "bg")
+        cfg.userContentController.addScriptMessageHandler(bgBridge, contentWorld: .page, name: "bg")
         cfg.userContentController.addScriptMessageHandler(upd, contentWorld: .page, name: "upd")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
