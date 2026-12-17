@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import HealthKit
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -46,9 +47,67 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 }
 
+// Ponte con Apple Salute: la pagina chiama window.webkit.messageHandlers.health.postMessage({a:'read',days:N})
+// e riceve {txt} nel formato di forma-salute.txt (data;peso / data;;grasso / data;;;passi)
+final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
+    let store = HKHealthStore()
+    let fmt: DateFormatter = { let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f }()
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let reply: ([String: Any]) -> Void = { r in DispatchQueue.main.async { replyHandler(r, nil) } }
+        guard HKHealthStore.isHealthDataAvailable() else { reply(["err": "Salute non è disponibile su questo dispositivo"]); return }
+        let body = message.body as? [String: Any] ?? [:]
+        let days = max(1, min(365, (body["days"] as? NSNumber)?.intValue ?? 30))
+        guard let steps = HKObjectType.quantityType(forIdentifier: .stepCount),
+              let mass = HKObjectType.quantityType(forIdentifier: .bodyMass),
+              let fat = HKObjectType.quantityType(forIdentifier: .bodyFatPercentage) else { reply(["err": "tipi di dati non disponibili"]); return }
+        store.requestAuthorization(toShare: nil, read: [steps, mass, fat]) { ok, err in
+            if !ok { reply(["err": err?.localizedDescription ?? "accesso negato"]); return }
+            self.collect(days: days, steps: steps, mass: mass, fat: fat) { lines in reply(["txt": lines.joined(separator: "\n")]) }
+        }
+    }
+
+    func collect(days: Int, steps: HKQuantityType, mass: HKQuantityType, fat: HKQuantityType, done: @escaping ([String]) -> Void) {
+        let cal = Calendar.current
+        let end = Date()
+        let start = cal.date(byAdding: .day, value: -(days - 1), to: cal.startOfDay(for: end))!
+        let pred = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        var lines: [String] = []
+        let lock = NSLock()
+        let group = DispatchGroup()
+        func add(_ l: [String]) { lock.lock(); lines += l; lock.unlock() }
+
+        group.enter()
+        let sq = HKStatisticsCollectionQuery(quantityType: steps, quantitySamplePredicate: pred, options: .cumulativeSum, anchorDate: start, intervalComponents: DateComponents(day: 1))
+        sq.initialResultsHandler = { _, res, _ in
+            var out: [String] = []
+            res?.enumerateStatistics(from: start, to: end) { st, _ in
+                if let q = st.sumQuantity() { out.append("\(self.fmt.string(from: st.startDate));;;\(Int(q.doubleValue(for: .count()).rounded()))") }
+            }
+            add(out); group.leave()
+        }
+        store.execute(sq)
+
+        func lastPerDay(_ type: HKQuantityType, unit: HKUnit, line: @escaping (String, Double) -> String) {
+            group.enter()
+            let q = HKSampleQuery(sampleType: type, predicate: pred, limit: HKObjectQueryNoLimit, sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, samples, _ in
+                var byDay: [String: Double] = [:]
+                for s in (samples as? [HKQuantitySample]) ?? [] { byDay[self.fmt.string(from: s.startDate)] = s.quantity.doubleValue(for: unit) }
+                add(byDay.keys.sorted().map { line($0, byDay[$0]!) }); group.leave()
+            }
+            store.execute(q)
+        }
+        lastPerDay(mass, unit: .gramUnit(with: .kilo)) { d, v in "\(d);\(String(format: "%.1f", v))" }
+        lastPerDay(fat, unit: .percent()) { d, v in "\(d);;\(String(format: "%.3f", v))" }
+
+        group.notify(queue: .global()) { done(lines.sorted()) }
+    }
+}
+
 final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     var web: WKWebView!
     let handler = SchemeHandler()
+    let health = HealthBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -58,6 +117,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         view.backgroundColor = bg
         let cfg = WKWebViewConfiguration()
         cfg.setURLSchemeHandler(handler, forURLScheme: "forma")
+        cfg.userContentController.addScriptMessageHandler(health, contentWorld: .page, name: "health")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []

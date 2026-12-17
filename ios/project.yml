@@ -33,6 +33,8 @@ targets:
         NSCameraUsageDescription: Forma usa la fotocamera per le foto dei pasti e della bilancia.
         NSPhotoLibraryUsageDescription: Forma usa le foto per importare pasti e misure.
         NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
+        NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
+        NSHealthUpdateUsageDescription: Forma non scrive dati in Salute.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma
@@ -40,3 +42,4 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Forma.entitlements
