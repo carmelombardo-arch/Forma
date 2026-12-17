@@ -4,6 +4,10 @@ import HealthKit
 import LocalAuthentication
 import UserNotifications
 import ActivityKit
+import VisionKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -248,6 +252,120 @@ final class LiveBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
+// IA di Apple sul telefono: {a:'check'} -> {ok, why}; {a:'ask', p} -> {text} | {err}
+final class AIBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let a = b["a"] as? String ?? ""
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel.default
+            if a == "check" {
+                switch model.availability {
+                case .available: replyHandler(["ok": true], nil)
+                case .unavailable(let r): replyHandler(["ok": false, "why": String(describing: r)], nil)
+                @unknown default: replyHandler(["ok": false, "why": "sconosciuto"], nil)
+                }
+                return
+            }
+            guard case .available = model.availability else { replyHandler(["err": "IA di Apple non disponibile"], nil); return }
+            let prompt = b["p"] as? String ?? ""
+            Task {
+                do {
+                    let session = LanguageModelSession(instructions: "Rispondi sempre in italiano, in modo chiaro e conciso. Non sei un medico: per dolori o problemi di salute consiglia un professionista.")
+                    let r = try await session.respond(to: prompt)
+                    replyHandler(["text": r.content], nil)
+                } catch {
+                    replyHandler(["err": error.localizedDescription], nil)
+                }
+            }
+            return
+        }
+        #endif
+        replyHandler(["ok": false, "why": "richiede iOS 26 e Xcode 26"], nil)
+    }
+}
+
+// Codice a barre: {a:'scan'} -> {code} | {cancel}; {a:'off', code} -> prodotto da Open Food Facts
+final class ScanBridge: NSObject, WKScriptMessageHandlerWithReply, DataScannerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    weak var vc: UIViewController?
+    var pending: ((Any?, String?) -> Void)?
+    weak var nav: UINavigationController?
+
+    func finish(_ r: [String: Any]) {
+        guard let h = pending else { return }
+        pending = nil
+        DispatchQueue.main.async { h(r, nil) }
+    }
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let a = b["a"] as? String ?? ""
+        if a == "off" { lookup(b["code"] as? String ?? "", replyHandler); return }
+        guard DataScannerViewController.isSupported else { replyHandler(["err": "Scanner non supportato su questo iPhone"], nil); return }
+        guard DataScannerViewController.isAvailable else { replyHandler(["err": "Consenti l'accesso alla fotocamera a Forma nelle Impostazioni"], nil); return }
+        pending = replyHandler
+        DispatchQueue.main.async {
+            let sc = DataScannerViewController(recognizedDataTypes: [.barcode()], qualityLevel: .balanced, recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isHighlightingEnabled: true)
+            sc.delegate = self
+            sc.title = "Inquadra il codice a barre"
+            sc.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
+                self?.nav?.dismiss(animated: true); self?.finish(["cancel": true])
+            })
+            let n = UINavigationController(rootViewController: sc)
+            n.presentationController?.delegate = self
+            self.nav = n
+            self.vc?.present(n, animated: true) { try? sc.startScanning() }
+        }
+    }
+
+    func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+        for it in addedItems {
+            if case .barcode(let bc) = it, let code = bc.payloadStringValue, !code.isEmpty {
+                dataScanner.stopScanning()
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                nav?.dismiss(animated: true)
+                finish(["code": code]); return
+            }
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(["cancel": true]) }
+
+    func lookup(_ code: String, _ reply: @escaping (Any?, String?) -> Void) {
+        let clean = code.filter { $0.isNumber }
+        guard !clean.isEmpty, let url = URL(string: "https://world.openfoodfacts.org/api/v2/product/\(clean).json?fields=product_name,product_name_it,brands,nutriments,serving_quantity") else {
+            reply(["err": "Codice non valido"], nil); return
+        }
+        var req = URLRequest(url: url)
+        req.setValue("Forma/1.0 (iOS; uso personale)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 15
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            var out: [String: Any] = ["code": clean]
+            if let data = data, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (j["status"] as? NSNumber)?.intValue == 1, let p = j["product"] as? [String: Any] {
+                let n = p["nutriments"] as? [String: Any] ?? [:]
+                func num(_ k: String) -> Double { (n[k] as? NSNumber)?.doubleValue ?? Double(n[k] as? String ?? "") ?? 0 }
+                let name = (p["product_name_it"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (p["product_name"] as? String) ?? "Prodotto"
+                out["ok"] = true
+                out["n"] = name
+                out["brand"] = p["brands"] as? String ?? ""
+                var kcal = num("energy-kcal_100g")
+                if kcal == 0 { kcal = num("energy_100g") / 4.184 }
+                out["k"] = kcal
+                out["p"] = num("proteins_100g")
+                out["c"] = num("carbohydrates_100g")
+                out["f"] = num("fat_100g")
+                out["serv"] = (p["serving_quantity"] as? NSNumber)?.doubleValue ?? Double(p["serving_quantity"] as? String ?? "") ?? 0
+            } else {
+                out["ok"] = false
+                out["err"] = err != nil ? "Connessione non disponibile" : "Prodotto non trovato"
+            }
+            DispatchQueue.main.async { reply(out, nil) }
+        }.resume()
+    }
+}
+
 final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     var web: WKWebView!
     let handler = SchemeHandler()
@@ -256,6 +374,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let notify = NotifyBridge()
     let haptic = HapticBridge()
     let live = LiveBridge()
+    let ai = AIBridge()
+    let scan = ScanBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -270,6 +390,8 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(notify, contentWorld: .page, name: "notify")
         cfg.userContentController.addScriptMessageHandler(live, contentWorld: .page, name: "live")
         cfg.userContentController.add(haptic, name: "haptic")
+        cfg.userContentController.addScriptMessageHandler(ai, contentWorld: .page, name: "ai")
+        cfg.userContentController.addScriptMessageHandler(scan, contentWorld: .page, name: "scan")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -282,6 +404,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         web.uiDelegate = self
         web.navigationDelegate = self
         view.addSubview(web)
+        scan.vc = self
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.liveDrain&&liveDrain()", completionHandler: nil)
