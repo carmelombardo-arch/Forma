@@ -2,6 +2,8 @@ import UIKit
 import WebKit
 import HealthKit
 import LocalAuthentication
+import UserNotifications
+import ActivityKit
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -124,11 +126,123 @@ final class BioBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
+// Notifiche locali: perm, status, at (sec), daily (hour, min, weekday?), cancel (ids)
+final class NotifyBridge: NSObject, WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate {
+    let c = UNUserNotificationCenter.current()
+    override init() { super.init(); c.delegate = self }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler(notification.request.identifier == "rest" ? [] : [.banner, .sound])
+    }
+
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let done: ([String: Any]) -> Void = { r in DispatchQueue.main.async { replyHandler(r, nil) } }
+        let b = message.body as? [String: Any] ?? [:]
+        let a = b["a"] as? String ?? ""
+        let id = b["id"] as? String ?? UUID().uuidString
+        func content() -> UNMutableNotificationContent {
+            let ct = UNMutableNotificationContent()
+            ct.title = b["title"] as? String ?? "Forma"
+            ct.body = b["body"] as? String ?? ""
+            ct.sound = .default
+            if #available(iOS 15.0, *), id == "rest" { ct.interruptionLevel = .timeSensitive }
+            return ct
+        }
+        switch a {
+        case "perm":
+            c.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in done(["ok": ok]) }
+        case "status":
+            c.getNotificationSettings { s in
+                done(["ok": s.authorizationStatus == .authorized || s.authorizationStatus == .provisional, "asked": s.authorizationStatus != .notDetermined])
+            }
+        case "at":
+            let t = max(1, (b["sec"] as? NSNumber)?.doubleValue ?? 1)
+            c.add(UNNotificationRequest(identifier: id, content: content(), trigger: UNTimeIntervalNotificationTrigger(timeInterval: t, repeats: false))) { e in done(["ok": e == nil]) }
+        case "daily":
+            var dc = DateComponents()
+            dc.hour = (b["hour"] as? NSNumber)?.intValue ?? 9
+            dc.minute = (b["min"] as? NSNumber)?.intValue ?? 0
+            if let wd = (b["weekday"] as? NSNumber)?.intValue { dc.weekday = wd }
+            c.add(UNNotificationRequest(identifier: id, content: content(), trigger: UNCalendarNotificationTrigger(dateMatching: dc, repeats: true))) { e in done(["ok": e == nil]) }
+        case "cancel":
+            let ids = (b["ids"] as? [String]) ?? [id]
+            c.removePendingNotificationRequests(withIdentifiers: ids)
+            done(["ok": true])
+        default:
+            done(["ok": false])
+        }
+    }
+}
+
+// Vibrazioni: "light", "medium", "select", "success", "warning"
+final class HapticBridge: NSObject, WKScriptMessageHandler {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        let s = (message.body as? String) ?? "light"
+        DispatchQueue.main.async {
+            switch s {
+            case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)
+            case "warning": UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            case "medium": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            case "select": UISelectionFeedbackGenerator().selectionChanged()
+            default: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+    }
+}
+
+// Live Activity dell'allenamento: {a:'set', title, ex, info, next, restEnd(ms), restSecs, done, total}, {a:'end'}, {a:'pending'}
+final class LiveBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let a = b["a"] as? String ?? ""
+        if a == "pending" {
+            let p = UserDefaults.standard.stringArray(forKey: LiveAct.pendingKey) ?? []
+            UserDefaults.standard.removeObject(forKey: LiveAct.pendingKey)
+            replyHandler(["p": p], nil); return
+        }
+        guard #available(iOS 17.0, *) else { replyHandler(["ok": false, "err": "Serve iOS 17"], nil); return }
+        Task { @MainActor in
+            if a == "end" {
+                for act in Activity<FormaWorkoutAttributes>.activities { await act.end(nil, dismissalPolicy: .immediate) }
+                replyHandler(["ok": true], nil); return
+            }
+            let num: (String) -> Int = { (b[$0] as? NSNumber)?.intValue ?? 0 }
+            var restEnd: Date? = nil
+            if let ms = (b["restEnd"] as? NSNumber)?.doubleValue, ms > 0 { restEnd = Date(timeIntervalSince1970: ms / 1000) }
+            let st = FormaWorkoutAttributes.ContentState(
+                exercise: b["ex"] as? String ?? "Allenamento",
+                setInfo: b["info"] as? String ?? "",
+                next: b["next"] as? String ?? "",
+                restEnd: restEnd,
+                restSecs: max(5, num("restSecs")),
+                done: num("done"),
+                total: max(1, num("total")))
+            if let act = Activity<FormaWorkoutAttributes>.activities.first {
+                await act.update(ActivityContent(state: st, staleDate: nil))
+                replyHandler(["ok": true], nil); return
+            }
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                replyHandler(["ok": false, "err": "Attività in tempo reale disattivate nelle Impostazioni"], nil); return
+            }
+            do {
+                _ = try Activity.request(attributes: FormaWorkoutAttributes(title: b["title"] as? String ?? "Allenamento"),
+                                         content: ActivityContent(state: st, staleDate: nil))
+                replyHandler(["ok": true], nil)
+            } catch {
+                replyHandler(["ok": false, "err": error.localizedDescription], nil)
+            }
+        }
+    }
+}
+
 final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     var web: WKWebView!
     let handler = SchemeHandler()
     let health = HealthBridge()
     let bio = BioBridge()
+    let notify = NotifyBridge()
+    let haptic = HapticBridge()
+    let live = LiveBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -140,6 +254,9 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.setURLSchemeHandler(handler, forURLScheme: "forma")
         cfg.userContentController.addScriptMessageHandler(health, contentWorld: .page, name: "health")
         cfg.userContentController.addScriptMessageHandler(bio, contentWorld: .page, name: "bio")
+        cfg.userContentController.addScriptMessageHandler(notify, contentWorld: .page, name: "notify")
+        cfg.userContentController.addScriptMessageHandler(live, contentWorld: .page, name: "live")
+        cfg.userContentController.add(haptic, name: "haptic")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -153,6 +270,9 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         web.navigationDelegate = self
         view.addSubview(web)
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
+        NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
+            self?.web.evaluateJavaScript("window.liveDrain&&liveDrain()", completionHandler: nil)
+        }
     }
 
     // Link esterni: aprili in Safari

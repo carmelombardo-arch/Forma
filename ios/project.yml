@@ -2,13 +2,14 @@ name: Forma
 options:
   bundleIdPrefix: com.carmelombardo
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "17.0"
 targets:
   Forma:
     type: application
     platform: iOS
     sources:
       - path: Sources
+      - path: Shared
       - path: www
         type: folder
       - path: Assets.xcassets
@@ -35,6 +36,7 @@ targets:
         NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
         NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
         NSHealthUpdateUsageDescription: Forma non scrive dati in Salute.
+        NSSupportsLiveActivities: true
         NSFaceIDUsageDescription: Forma usa Face ID per sbloccare l’app al posto del PIN.
     settings:
       base:
@@ -44,3 +46,28 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Forma.entitlements
+        DEVELOPMENT_TEAM: DZW8AY3Y85
+    dependencies:
+      - target: FormaWidget
+  FormaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+      - path: Shared
+    info:
+      path: WidgetInfo.plist
+      properties:
+        CFBundleDisplayName: Forma
+        CFBundleShortVersionString: "1.0.32"
+        CFBundleVersion: "32"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: DZW8AY3Y85
+        SKIP_INSTALL: "YES"

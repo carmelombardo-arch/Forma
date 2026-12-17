@@ -6,3 +6,4 @@ ios/*.ipa
 ios/*.zip
 ios/Forma.xcodeproj/
 ios/Info.plist
+ios/WidgetInfo.plist
