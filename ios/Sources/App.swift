@@ -1060,6 +1060,7 @@ final class GymBridge: NSObject, WKScriptMessageHandlerWithReply {
                 p.onDone = { r in replyHandler(r, nil) }
                 let n = UINavigationController(rootViewController: p)
                 n.overrideUserInterfaceStyle = .dark
+                n.isModalInPresentation = true
                 self.vc?.present(n, animated: true)
             }
         case "here":
