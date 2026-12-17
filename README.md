@@ -10,8 +10,10 @@ App personale per allenamento, alimentazione e misure corporee, pensata per iPho
 - Amici, medaglie e classifica
 - Tereo, il coach IA
 
-## Come si usa
-Apri `index.html` in Safari (oppure pubblicala con GitHub Pages) e usa "Aggiungi a Home" per averla come app.
+## Installarla su iPhone (gratis)
+1. Attiva GitHub Pages (vedi sotto) e apri il link in **Safari**.
+2. Tocca **Condividi**, poi **Aggiungi a Home**.
+3. Forma compare sulla Home con la sua icona, si apre a schermo intero e funziona anche offline.
 
 ## Pubblicare con GitHub Pages
 1. Nel repository vai su Settings, poi Pages.
