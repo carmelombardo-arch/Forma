@@ -366,6 +366,27 @@ final class ScanBridge: NSObject, WKScriptMessageHandlerWithReply, DataScannerVi
     }
 }
 
+// Rete per la sezione Amici: solo verso il progetto Supabase di Forma
+final class NetBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let allowedHost = "cgbjdahumafoyaxvferp.supabase.co"
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        guard let s = b["url"] as? String, let url = URL(string: s), url.scheme == "https", url.host == NetBridge.allowedHost else {
+            replyHandler(["status": 0, "body": "{\"message\":\"Indirizzo non consentito\"}"], nil); return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = (b["method"] as? String) ?? "GET"
+        req.timeoutInterval = 20
+        for (k, v) in (b["headers"] as? [String: String]) ?? [:] { req.setValue(v, forHTTPHeaderField: k) }
+        if let body = b["body"] as? String { req.httpBody = body.data(using: .utf8) }
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? (err.map { "{\"message\":\"\($0.localizedDescription)\"}" } ?? "")
+            DispatchQueue.main.async { replyHandler(["status": status, "body": text], nil) }
+        }.resume()
+    }
+}
+
 final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
     var web: WKWebView!
     let handler = SchemeHandler()
@@ -376,6 +397,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let live = LiveBridge()
     let ai = AIBridge()
     let scan = ScanBridge()
+    let net = NetBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -392,6 +414,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.add(haptic, name: "haptic")
         cfg.userContentController.addScriptMessageHandler(ai, contentWorld: .page, name: "ai")
         cfg.userContentController.addScriptMessageHandler(scan, contentWorld: .page, name: "scan")
+        cfg.userContentController.addScriptMessageHandler(net, contentWorld: .page, name: "net")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
