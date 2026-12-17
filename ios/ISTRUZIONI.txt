@@ -1,0 +1,25 @@
+FORMA - INSTALLAZIONE SU IPHONE
+
+Il file Forma.ipa non è firmato: per installarlo serve firmarlo con un
+Apple ID gratuito (scade dopo 7 giorni) oppure con un servizio di firma.
+
+CON UN COMPUTER (consigliato, gratis)
+1. Installa Sideloadly (Windows o Mac) e collega l'iPhone con il cavo.
+2. Trascina Forma.ipa in Sideloadly, inserisci il tuo Apple ID e premi Start.
+3. Sull'iPhone: Impostazioni > Generali > VPN e gestione dispositivi,
+   tocca il tuo Apple ID e scegli "Autorizza".
+4. Attiva la Modalità sviluppatore se iPhone la chiede
+   (Impostazioni > Privacy e sicurezza > Modalità sviluppatore).
+5. Ogni 7 giorni ripeti il punto 2, oppure usa SideStore per
+   rinnovarla dal telefono.
+
+SENZA COMPUTER (a tuo rischio)
+Puoi firmare Forma.ipa con un servizio di firma con certificato.
+Apple può revocare il certificato in qualsiasi momento: l'app smette
+di aprirsi finché non la reinstalli. Fai spesso il backup dei dati
+(Corpo > Importa dati > Backup).
+
+COSA FUNZIONA
+Allenamenti, diario, acqua, integratori, cardio, misure, grafici,
+importazione da Salute con file. I dati restano dentro l'app.
+Tereo, IA e amici funzionano solo dal link Claude.

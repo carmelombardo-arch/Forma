@@ -1,0 +1,8 @@
+ios/www/
+ios/build/
+ios/Payload/
+ios/pkg/
+ios/*.ipa
+ios/*.zip
+ios/Forma.xcodeproj/
+ios/Info.plist

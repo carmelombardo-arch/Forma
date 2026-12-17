@@ -1,0 +1,40 @@
+name: Costruisci app iPhone
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepara i file dell'app
+        run: |
+          mkdir -p ios/www
+          cp index.html manifest.json icon-180.png icon-192.png icon-512.png ios/www/
+      - name: Genera il progetto Xcode
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Compila
+        run: |
+          cd ios
+          xcodebuild -project Forma.xcodeproj -target Forma -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Crea Forma.ipa e il pacchetto zip
+        run: |
+          cd ios
+          mkdir -p Payload && cp -R build/Release-iphoneos/Forma.app Payload/
+          zip -qry Forma.ipa Payload
+          mkdir -p pkg && cp Forma.ipa ISTRUZIONI.txt pkg/
+          cd pkg && zip -qr ../Forma-installer.zip .
+      - name: Pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest ios/Forma-installer.zip ios/Forma.ipa \
+            --title "Forma per iPhone" \
+            --notes "Scarica Forma-installer.zip: contiene Forma.ipa e le istruzioni per installarla."

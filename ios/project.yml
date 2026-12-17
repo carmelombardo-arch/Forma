@@ -1,0 +1,38 @@
+name: Forma
+options:
+  bundleIdPrefix: com.carmelombardo
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  Forma:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: www
+        type: folder
+      - path: Assets.xcassets
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Forma
+        CFBundleShortVersionString: "1.0.32"
+        CFBundleVersion: "32"
+        UILaunchScreen:
+          UIColorName: LaunchBg
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIViewControllerBasedStatusBarAppearance: true
+        UIRequiresFullScreen: true
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Forma usa la fotocamera per le foto dei pasti e della bilancia.
+        NSPhotoLibraryUsageDescription: Forma usa le foto per importare pasti e misure.
+        NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
