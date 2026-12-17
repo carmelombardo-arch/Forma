@@ -30,7 +30,9 @@ jobs:
           mkdir -p Payload && cp -R build/Release-iphoneos/Forma.app Payload/
           zip -qry Forma.ipa Payload
           mkdir -p pkg && cp Forma.ipa ISTRUZIONI.txt pkg/
-          cd pkg && zip -qr ../Forma-installer.zip .
+          cd pkg && zip -qr ../Forma-installer.zip . && cd ..
+          mkdir -p xc/Forma-Xcode && cp -R Forma.xcodeproj Sources www Assets.xcassets Info.plist project.yml xc/Forma-Xcode/
+          cd xc && zip -qry ../Forma-Xcode.zip Forma-Xcode
       - name: Salva lo zip tra gli artifact
         uses: actions/upload-artifact@v4
         with:
@@ -41,6 +43,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag >/dev/null 2>&1 || true
-          if ! out=$(gh release create latest ios/Forma-installer.zip ios/Forma.ipa --target "$GITHUB_SHA" --title "Forma per iPhone" --notes "Scarica Forma-installer.zip: contiene Forma.ipa e le istruzioni per installarla." 2>&1); then
+          if ! out=$(gh release create latest ios/Forma-installer.zip ios/Forma.ipa ios/Forma-Xcode.zip --target "$GITHUB_SHA" --title "Forma per iPhone" --notes "Forma-Xcode.zip: progetto da aprire con Xcode sul Mac per installare Forma sul tuo iPhone. Forma-installer.zip: Forma.ipa e istruzioni." 2>&1); then
             echo "::error::$(echo "$out" | tr '\n' ' ')"; exit 1
           fi
