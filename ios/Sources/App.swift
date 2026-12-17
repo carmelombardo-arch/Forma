@@ -66,8 +66,8 @@ enum BG {
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let t = token { r.setValue("Bearer " + t, forHTTPHeaderField: "Authorization") }
         if let b = body { r.httpBody = try? JSONSerialization.data(withJSONObject: b) }
-        guard let (data, resp) = try? await URLSession.shared.data(for: r), let h = resp as? HTTPURLResponse, h.statusCode < 400 else { return nil }
-        return try? JSONSerialization.jsonObject(with: data)
+        guard let res = try? await URLSession.shared.data(for: r), let h = res.1 as? HTTPURLResponse, h.statusCode < 400 else { return nil }
+        return try? JSONSerialization.jsonObject(with: res.0)
     }
 
     static func check() async {
