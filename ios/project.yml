@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.carmelombardo
   deploymentTarget:
     iOS: "17.0"
+    watchOS: "10.0"
 targets:
   Forma:
     type: application
@@ -35,7 +36,7 @@ targets:
         NSPhotoLibraryUsageDescription: Forma usa le foto per importare pasti e misure.
         NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
         NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
-        NSHealthUpdateUsageDescription: Forma non scrive dati in Salute.
+        NSHealthUpdateUsageDescription: Forma scrive in Salute allenamenti, peso, alimentazione e acqua.
         NSSupportsLiveActivities: true
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.carmelombardo.forma.refresh]
@@ -53,6 +54,7 @@ targets:
         DEVELOPMENT_TEAM: DZW8AY3Y85
     dependencies:
       - target: FormaWidget
+      - target: FormaWatch
   FormaWidget:
     type: app-extension
     platform: iOS
@@ -71,6 +73,67 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.widget
         TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: DZW8AY3Y85
+        SKIP_INSTALL: "YES"
+  FormaWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Watch
+      - path: WatchShared
+    info:
+      path: WatchInfo.plist
+      properties:
+        CFBundleDisplayName: Forma
+        CFBundleShortVersionString: "1.0.32"
+        CFBundleVersion: "32"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.carmelombardo.forma
+        WKRunsIndependentlyOfCompanionApp: false
+        WKBackgroundModes: [workout-processing]
+        NSHealthShareUsageDescription: Forma legge battito e calorie durante l'allenamento sull'Apple Watch.
+        NSHealthUpdateUsageDescription: Forma salva in Salute gli allenamenti registrati con l'Apple Watch.
+    entitlements:
+      path: Watch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.access: []
+        com.apple.security.application-groups: [group.com.carmelombardo.forma.watch]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.watchkitapp
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "4"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: DZW8AY3Y85
+        SKIP_INSTALL: "YES"
+    dependencies:
+      - target: FormaComplication
+  FormaComplication:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: WatchWidget
+      - path: WatchShared
+    info:
+      path: WatchWidgetInfo.plist
+      properties:
+        CFBundleDisplayName: Forma
+        CFBundleShortVersionString: "1.0.32"
+        CFBundleVersion: "32"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: WatchWidget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.carmelombardo.forma.watch]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.carmelombardo.forma.watchkitapp.complication
+        TARGETED_DEVICE_FAMILY: "4"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: DZW8AY3Y85

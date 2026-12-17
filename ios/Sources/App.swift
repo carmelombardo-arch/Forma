@@ -10,6 +10,7 @@ import AVFoundation
 import Vision
 import CoreLocation
 import MapKit
+import WatchConnectivity
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -18,6 +19,7 @@ import FoundationModels
 class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         _ = GymMonitor.shared
+        _ = WatchHub.shared
         BGTaskScheduler.shared.register(forTaskWithIdentifier: BG.id, using: nil) { t in
             if let t = t as? BGAppRefreshTask { BG.run(t) } else { t.setTaskCompleted(success: false) }
         }
@@ -618,6 +620,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let upd = UpdBridge()
     let reps = RepBridge()
     let gym = GymBridge()
+    let watch = WatchBridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -639,6 +642,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(upd, contentWorld: .page, name: "upd")
         cfg.userContentController.addScriptMessageHandler(reps, contentWorld: .page, name: "reps")
         cfg.userContentController.addScriptMessageHandler(gym, contentWorld: .page, name: "gym")
+        cfg.userContentController.addScriptMessageHandler(watch, contentWorld: .page, name: "watch")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -654,6 +658,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         scan.vc = self
         reps.vc = self
         gym.vc = self
+        WatchHub.shared.web = web
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.liveDrain&&liveDrain();window.bgAdopt&&bgAdopt()", completionHandler: nil)
@@ -1228,5 +1233,73 @@ final class GymPickerVC: UIViewController, UISearchBarDelegate, UITableViewDataS
         finished = true
         onDone?(r)
         dismiss(animated: true)
+    }
+}
+
+
+// MARK: - Apple Watch
+final class WatchHub: NSObject, WCSessionDelegate {
+    static let shared = WatchHub()
+    weak var web: WKWebView?
+    let qKey = "watchQueue", cKey = "watchCtx"
+    override init() {
+        super.init()
+        if WCSession.isSupported() { WCSession.default.delegate = self; WCSession.default.activate() }
+    }
+    func push(_ data: Data) {
+        UserDefaults.standard.set(data, forKey: cKey)
+        guard WCSession.isSupported() else { return }
+        let s = WCSession.default
+        guard s.activationState == .activated, s.isPaired, s.isWatchAppInstalled else { return }
+        try? s.updateApplicationContext(["ctx": data])
+    }
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        if activationState == .activated, let d = UserDefaults.standard.data(forKey: cKey) { DispatchQueue.main.async { self.push(d) } }
+    }
+    func sessionDidBecomeInactive(_ session: WCSession) {}
+    func sessionDidDeactivate(_ session: WCSession) { WCSession.default.activate() }
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { enqueue(message) }
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if (message["t"] as? String) == "hello" {
+            var r: [String: Any] = ["ok": true]
+            if let d = UserDefaults.standard.data(forKey: cKey) { r["ctx"] = d }
+            replyHandler(r); return
+        }
+        enqueue(message); replyHandler(["ok": true])
+    }
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) { enqueue(userInfo) }
+    func enqueue(_ m: [String: Any]) {
+        DispatchQueue.main.async {
+            let d = UserDefaults.standard
+            var q = d.array(forKey: self.qKey) as? [[String: Any]] ?? []
+            if let id = m["id"] as? String, q.contains(where: { ($0["id"] as? String) == id }) { return }
+            q.append(m)
+            if q.count > 200 { q.removeFirst(q.count - 200) }
+            d.set(q, forKey: self.qKey)
+            self.web?.evaluateJavaScript("window.watchIn&&watchIn()", completionHandler: nil)
+        }
+    }
+}
+
+final class WatchBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let hub = WatchHub.shared, d = UserDefaults.standard
+        func status() -> [String: Any] {
+            guard WCSession.isSupported() else { return ["sup": false] }
+            let s = WCSession.default
+            return ["sup": true, "act": s.activationState == .activated, "paired": s.isPaired, "inst": s.isWatchAppInstalled, "reach": s.isReachable]
+        }
+        switch b["a"] as? String ?? "" {
+        case "ctx":
+            if let c = b["c"] as? [String: Any], JSONSerialization.isValidJSONObject(c), let data = try? JSONSerialization.data(withJSONObject: c) { hub.push(data) }
+            replyHandler(status(), nil)
+        case "drain":
+            let q = d.array(forKey: hub.qKey) ?? []
+            d.set([[String: Any]](), forKey: hub.qKey)
+            replyHandler(["q": q], nil)
+        default:
+            replyHandler(status(), nil)
+        }
     }
 }

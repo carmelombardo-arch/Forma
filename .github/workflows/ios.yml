@@ -22,8 +22,8 @@ jobs:
       - name: Compila
         run: |
           cd ios
-          xcodebuild -project Forma.xcodeproj -target Forma -configuration Release -sdk iphoneos \
-            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -project Forma.xcodeproj -target Forma -configuration Release \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log | grep -E "error:|warning: .*Watch|BUILD" ; test ${PIPESTATUS[0]} -eq 0
       - name: Crea Forma.ipa e il pacchetto zip
         run: |
           cd ios
@@ -31,7 +31,7 @@ jobs:
           zip -qry Forma.ipa Payload
           mkdir -p pkg && cp Forma.ipa ISTRUZIONI.txt pkg/
           cd pkg && zip -qr ../Forma-installer.zip . && cd ..
-          mkdir -p xc/Forma-Xcode && cp -R Forma.xcodeproj Sources Shared Widget www Assets.xcassets Info.plist WidgetInfo.plist project.yml Forma.entitlements xc/Forma-Xcode/
+          mkdir -p xc/Forma-Xcode && cp -R Forma.xcodeproj Sources Shared Widget Watch WatchShared WatchWidget www Assets.xcassets Info.plist WidgetInfo.plist WatchInfo.plist WatchWidgetInfo.plist Watch.entitlements WatchWidget.entitlements project.yml Forma.entitlements xc/Forma-Xcode/
           cd xc && zip -qry ../Forma-Xcode.zip Forma-Xcode
       - name: Salva lo zip tra gli artifact
         uses: actions/upload-artifact@v4
