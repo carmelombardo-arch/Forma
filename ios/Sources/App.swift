@@ -9,6 +9,7 @@ import BackgroundTasks
 import AVFoundation
 import Vision
 import CoreLocation
+import MapKit
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -652,6 +653,7 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         view.addSubview(web)
         scan.vc = self
         reps.vc = self
+        gym.vc = self
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.liveDrain&&liveDrain();window.bgAdopt&&bgAdopt()", completionHandler: nil)
@@ -1046,11 +1048,20 @@ final class GymMonitor: NSObject, CLLocationManagerDelegate {
 
 // {a:'here'} posizione attuale; {a:'set', lat, lon, r, name}; {a:'clear'}; {a:'plan', plan, last}; {a:'status'}
 final class GymBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var vc: UIViewController?
     func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
         let b = message.body as? [String: Any] ?? [:]
         let g = GymMonitor.shared, d = UserDefaults.standard
         var cfg = d.dictionary(forKey: "formaGym") ?? [:]
         switch b["a"] as? String ?? "" {
+        case "pick":
+            DispatchQueue.main.async {
+                let p = GymPickerVC()
+                p.onDone = { r in replyHandler(r, nil) }
+                let n = UINavigationController(rootViewController: p)
+                n.overrideUserInterfaceStyle = .dark
+                self.vc?.present(n, animated: true)
+            }
         case "here":
             g.here { loc, err in
                 if let l = loc { replyHandler(["lat": l.coordinate.latitude, "lon": l.coordinate.longitude, "acc": l.horizontalAccuracy], nil) }
@@ -1074,5 +1085,147 @@ final class GymBridge: NSObject, WKScriptMessageHandlerWithReply {
             let on = g.lm.monitoredRegions.contains { $0.identifier == GymMonitor.regionId }
             replyHandler(["auth": g.authName(), "on": on, "lat": cfg["lat"] ?? 0, "lon": cfg["lon"] ?? 0, "r": cfg["r"] ?? 0, "name": cfg["name"] ?? ""], nil)
         }
+    }
+}
+
+// MARK: - Scelta della palestra dalla mappa
+final class GymPickerVC: UIViewController, UISearchBarDelegate, UITableViewDataSource, UITableViewDelegate, MKMapViewDelegate {
+    var onDone: (([String: Any]) -> Void)?
+    private let map = MKMapView()
+    private let search = UISearchBar()
+    private let table = UITableView()
+    private let nameField = UITextField()
+    private let useBtn = UIButton(type: .system)
+    private var results: [MKMapItem] = []
+    private var chosen: CLLocationCoordinate2D?
+    private let pin = MKPointAnnotation()
+    private let yellow = UIColor(red: 0.961, green: 0.812, blue: 0.290, alpha: 1)
+    private var finished = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 0.059, green: 0.059, blue: 0.063, alpha: 1)
+        overrideUserInterfaceStyle = .dark
+        title = "Scegli la palestra"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.close(["cancel": true]) })
+        search.placeholder = "Cerca la palestra (es. nome e città)"
+        search.delegate = self
+        search.searchBarStyle = .minimal
+        map.delegate = self
+        map.showsUserLocation = true
+        map.layer.cornerRadius = 18
+        map.clipsToBounds = true
+        map.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapMap(_:))))
+        if let loc = GymMonitor.shared.lm.location {
+            map.setRegion(MKCoordinateRegion(center: loc.coordinate, latitudinalMeters: 3000, longitudinalMeters: 3000), animated: false)
+        }
+        table.dataSource = self; table.delegate = self
+        table.backgroundColor = .clear
+        table.isHidden = true
+        table.register(UITableViewCell.self, forCellReuseIdentifier: "c")
+        nameField.placeholder = "Nome della palestra"
+        nameField.borderStyle = .roundedRect
+        nameField.clearButtonMode = .whileEditing
+        var c = UIButton.Configuration.filled()
+        c.title = "Usa questa palestra"; c.baseBackgroundColor = yellow; c.baseForegroundColor = .black; c.cornerStyle = .capsule
+        useBtn.configuration = c
+        useBtn.isEnabled = false
+        useBtn.addAction(UIAction { [weak self] _ in self?.use() }, for: .touchUpInside)
+        let hint = UILabel()
+        hint.text = "Cerca per nome, scegli dall'elenco oppure tocca la mappa sul punto esatto."
+        hint.font = .systemFont(ofSize: 13); hint.textColor = .secondaryLabel; hint.numberOfLines = 0
+        for v in [search, map, table, nameField, useBtn, hint] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: g.topAnchor, constant: 4),
+            search.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 8),
+            search.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -8),
+            map.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6),
+            map.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
+            map.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
+            table.topAnchor.constraint(equalTo: map.topAnchor),
+            table.leadingAnchor.constraint(equalTo: map.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: map.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: map.bottomAnchor),
+            hint.topAnchor.constraint(equalTo: map.bottomAnchor, constant: 8),
+            hint.leadingAnchor.constraint(equalTo: map.leadingAnchor),
+            hint.trailingAnchor.constraint(equalTo: map.trailingAnchor),
+            nameField.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 10),
+            nameField.leadingAnchor.constraint(equalTo: map.leadingAnchor),
+            nameField.trailingAnchor.constraint(equalTo: map.trailingAnchor),
+            nameField.heightAnchor.constraint(equalToConstant: 44),
+            useBtn.topAnchor.constraint(equalTo: nameField.bottomAnchor, constant: 12),
+            useBtn.leadingAnchor.constraint(equalTo: map.leadingAnchor),
+            useBtn.trailingAnchor.constraint(equalTo: map.trailingAnchor),
+            useBtn.heightAnchor.constraint(equalToConstant: 52),
+            useBtn.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -12),
+        ])
+    }
+
+    func searchBarSearchButtonClicked(_ sb: UISearchBar) {
+        sb.resignFirstResponder()
+        guard let t = sb.text, !t.isEmpty else { return }
+        let r = MKLocalSearch.Request()
+        r.naturalLanguageQuery = t
+        r.region = map.region
+        MKLocalSearch(request: r).start { [weak self] resp, _ in
+            guard let self = self else { return }
+            self.results = resp?.mapItems ?? []
+            self.table.isHidden = self.results.isEmpty
+            self.table.reloadData()
+        }
+    }
+    func searchBar(_ sb: UISearchBar, textDidChange t: String) { if t.isEmpty { table.isHidden = true } }
+
+    func tableView(_ tv: UITableView, numberOfRowsInSection s: Int) -> Int { results.count }
+    func tableView(_ tv: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let c = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let it = results[ip.row]
+        c.textLabel?.text = it.name
+        c.detailTextLabel?.text = it.placemark.title
+        c.detailTextLabel?.textColor = .secondaryLabel
+        c.backgroundColor = UIColor(white: 0.12, alpha: 0.96)
+        return c
+    }
+    func tableView(_ tv: UITableView, didSelectRowAt ip: IndexPath) {
+        let it = results[ip.row]
+        table.isHidden = true
+        set(it.placemark.coordinate, name: it.name ?? "")
+    }
+
+    @objc private func tapMap(_ g: UITapGestureRecognizer) {
+        guard table.isHidden else { return }
+        let c = map.convert(g.location(in: map), toCoordinateFrom: map)
+        set(c, name: nameField.text ?? "")
+    }
+
+    private func set(_ c: CLLocationCoordinate2D, name: String) {
+        chosen = c
+        pin.coordinate = c
+        if map.annotations.contains(where: { $0 === pin }) == false { map.addAnnotation(pin) }
+        map.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 600, longitudinalMeters: 600), animated: true)
+        if !name.isEmpty { nameField.text = name }
+        useBtn.isEnabled = true
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    func mapView(_ m: MKMapView, viewFor a: MKAnnotation) -> MKAnnotationView? {
+        guard a === pin else { return nil }
+        let v = MKMarkerAnnotationView(annotation: a, reuseIdentifier: "gym")
+        v.markerTintColor = yellow; v.glyphImage = UIImage(systemName: "dumbbell.fill"); v.glyphTintColor = .black
+        return v
+    }
+
+    private func use() {
+        guard let c = chosen else { return }
+        let n = (nameField.text ?? "").trimmingCharacters(in: .whitespaces)
+        close(["lat": c.latitude, "lon": c.longitude, "name": n.isEmpty ? "palestra" : n])
+    }
+
+    private func close(_ r: [String: Any]) {
+        guard !finished else { return }
+        finished = true
+        onDone?(r)
+        dismiss(animated: true)
     }
 }
