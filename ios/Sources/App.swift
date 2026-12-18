@@ -1538,11 +1538,11 @@ final class PhotoCamVC: UIViewController, AVCaptureVideoDataOutputSampleBufferDe
         if feet == nil { okSince = nil; say("Allontanati: devo vedere anche i piedi"); return }
         var msg = "Perfetto, resta fermo"
         if ghostKP.count >= 8 {
-            let cx = (ls.x + rs.x + lh.x + rh.x) / 4, gx = (ghostKP[0] + ghostKP[2] + ghostKP[4] + ghostKP[6]) / 4
-            let sw = hypot(ls.x - rs.x, ls.y - rs.y), gsw = hypot(ghostKP[0] - ghostKP[2], ghostKP[1] - ghostKP[3])
-            let tor = abs(((lh.y + rh.y) - (ls.y + rs.y)) / 2), gtor = abs((ghostKP[5] + ghostKP[7] - ghostKP[1] - ghostKP[3]) / 2)
+            let cx = (ls.x + rs.x + lh.x + rh.x) / 4, gx = CGFloat((ghostKP[0] + ghostKP[2] + ghostKP[4] + ghostKP[6]) / 4)
+            let sw = hypot(ls.x - rs.x, ls.y - rs.y), gsw = CGFloat(hypot(ghostKP[0] - ghostKP[2], ghostKP[1] - ghostKP[3]))
+            let tor = abs(((lh.y + rh.y) - (ls.y + rs.y)) / 2), gtor = CGFloat(abs((ghostKP[5] + ghostKP[7] - ghostKP[1] - ghostKP[3]) / 2))
             if gtor > 0, tor < gtor * 0.92 { msg = "Avvicinati un po'" } else if gtor > 0, tor > gtor * 1.08 { msg = "Allontanati un po'" }
-            else if CGFloat(gx) - cx > 0.05 { msg = "Spostati a sinistra" } else if cx - CGFloat(gx) > 0.05 { msg = "Spostati a destra" }
+            else if gx - cx > 0.05 { msg = "Spostati a sinistra" } else if cx - gx > 0.05 { msg = "Spostati a destra" }
             else if gsw > 0, abs(sw - gsw) / gsw > 0.15 { msg = pose == "side" ? "Girati di lato come nella sagoma" : "Mettiti dritto, di fronte" }
         }
         say(msg)
@@ -1914,7 +1914,7 @@ enum SiriQ {
 
 struct LogMealIntent: AppIntent {
     static var title: LocalizedStringResource = "Segna un pasto"
-    static var description = IntentDescription("Segna su Forma quello che hai mangiato.")
+    static var description: IntentDescription? = IntentDescription("Segna su Forma quello che hai mangiato.")
     @Parameter(title: "Cosa hai mangiato", requestValueDialog: "Cosa hai mangiato?") var food: String
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let m = SiriQ.mealOf(food)
