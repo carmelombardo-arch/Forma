@@ -29,7 +29,9 @@ enum LiveAct {
             for act in Activity<FormaWorkoutAttributes>.activities {
                 var st = act.content.state
                 let now = Date()
-                if action == "add15" {
+                if action == "mic" {
+                    continue
+                } else if action == "add15" {
                     let base = max(st.restEnd ?? now, now)
                     st.restEnd = base.addingTimeInterval(15)
                 } else {
@@ -63,5 +65,67 @@ struct AddRestIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         await LiveAct.apply("add15")
         return .result()
+    }
+}
+
+@available(iOS 17.0, *)
+struct MicIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Parla con Tereo"
+    init() {}
+    func perform() async throws -> some IntentResult {
+        await LiveAct.apply("mic")
+        return .result()
+    }
+}
+
+// Barra della dieta sulla schermata di blocco
+struct FormaDietAttributes: ActivityAttributes {
+    public struct ContentState: Codable, Hashable {
+        var k: Int
+        var kt: Int
+        var p: Int
+        var pt: Int
+        var line: String
+    }
+    var title: String
+}
+
+// Dati condivisi con i widget (App Group)
+enum FormaShared {
+    static let group = "group.com.carmelombardo.forma"
+    static var defaults: UserDefaults { UserDefaults(suiteName: group) ?? .standard }
+    struct Snap: Codable {
+        var d: String = ""
+        var k: Int = 0, kt: Int = 2200, p: Int = 0, pt: Int = 120, c: Int = 0, ct: Int = 250, f: Int = 0, ft: Int = 70
+        var w: Int = 0, wt: Int = 2000
+        var tr: String = "", done: Bool = false
+        var rdy: Int? = nil
+        var tip: String? = nil
+        var wgt: Double? = nil
+        var trend: String? = nil
+        var u: Double = 0
+        init() {}
+        init(from dec: Decoder) throws {
+            let c = try dec.container(keyedBy: CodingKeys.self)
+            func i(_ k: CodingKeys, _ v: Int) -> Int {
+                if let x = try? c.decodeIfPresent(Int.self, forKey: k) { return x }
+                if let x = try? c.decodeIfPresent(Double.self, forKey: k) { return Int(x.rounded()) }
+                return v
+            }
+            d = (try? c.decodeIfPresent(String.self, forKey: .d)) ?? ""
+            k = i(.k, 0); kt = i(.kt, 2200); p = i(.p, 0); pt = i(.pt, 120); self.c = i(.c, 0); ct = i(.ct, 250); f = i(.f, 0); ft = i(.ft, 70)
+            w = i(.w, 0); wt = i(.wt, 2000)
+            tr = (try? c.decodeIfPresent(String.self, forKey: .tr)) ?? ""
+            done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? false
+            rdy = try? c.decodeIfPresent(Int.self, forKey: .rdy)
+            tip = try? c.decodeIfPresent(String.self, forKey: .tip)
+            wgt = try? c.decodeIfPresent(Double.self, forKey: .wgt)
+            trend = try? c.decodeIfPresent(String.self, forKey: .trend)
+            u = (try? c.decodeIfPresent(Double.self, forKey: .u)) ?? 0
+        }
+    }
+    static func load() -> Snap {
+        guard let d = defaults.data(forKey: "snap"), let s = try? JSONDecoder().decode(Snap.self, from: d) else { return Snap() }
+        return s
     }
 }

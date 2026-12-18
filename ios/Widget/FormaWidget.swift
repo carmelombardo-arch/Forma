@@ -9,6 +9,8 @@ private let yellow = Color(red: 0.961, green: 0.812, blue: 0.290)
 struct FormaWidgetBundle: WidgetBundle {
     var body: some Widget {
         FormaLiveActivity()
+        FormaTodayWidget()
+        FormaDietActivity()
     }
 }
 
@@ -43,7 +45,13 @@ private struct ActionButtons: View {
             Button(intent: AddRestIntent()) {
                 Text("+15 s")
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 70)
+                    .frame(width: 62)
+            }
+            .tint(Color.white.opacity(0.18))
+            Button(intent: MicIntent()) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 34)
             }
             .tint(Color.white.opacity(0.18))
         }

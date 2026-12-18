@@ -18,8 +18,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Forma
-        CFBundleShortVersionString: "1.0.32"
-        CFBundleVersion: "32"
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "40"
         UILaunchScreen:
           UIColorName: LaunchBg
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
@@ -32,13 +32,18 @@ targets:
               - UISceneConfigurationName: Default
                 UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
         ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: Forma usa la fotocamera per le foto dei pasti e della bilancia.
+        NSCameraUsageDescription: Forma usa la fotocamera per le foto dei pasti, della bilancia e dei progressi.
         NSPhotoLibraryUsageDescription: Forma usa le foto per importare pasti e misure.
         NSPhotoLibraryAddUsageDescription: Forma salva i file che esporti.
         NSHealthShareUsageDescription: Forma legge passi, peso e massa grassa da Salute per aggiornare i tuoi progressi e il piano calorico.
         NSHealthUpdateUsageDescription: Forma scrive in Salute allenamenti, peso, alimentazione e acqua.
         NSSupportsLiveActivities: true
-        UIBackgroundModes: [fetch]
+        UIBackgroundModes: [fetch, audio]
+        NSMicrophoneUsageDescription: Tereo ti ascolta solo a fine serie o quando premi il microfono, per segnare ripetizioni e carichi a voce.
+        NSSpeechRecognitionUsageDescription: Il riconoscimento vocale avviene sul telefono e serve a segnare le serie a voce durante l'allenamento.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.carmelombardo.forma
+            CFBundleURLSchemes: [formaapp]
         BGTaskSchedulerPermittedIdentifiers: [com.carmelombardo.forma.refresh]
         NSLocationWhenInUseUsageDescription: Forma usa la posizione per salvare dove si trova la tua palestra.
         NSLocationAlwaysAndWhenInUseUsageDescription: Forma riconosce quando arrivi in palestra e ti propone l'allenamento del giorno, anche ad app chiusa.
@@ -65,8 +70,8 @@ targets:
       path: WidgetInfo.plist
       properties:
         CFBundleDisplayName: Forma
-        CFBundleShortVersionString: "1.0.32"
-        CFBundleVersion: "32"
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "40"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
@@ -77,6 +82,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: DZW8AY3Y85
         SKIP_INSTALL: "YES"
+        CODE_SIGN_ENTITLEMENTS: Widget.entitlements
   FormaWatch:
     type: application
     platform: watchOS
@@ -87,8 +93,8 @@ targets:
       path: WatchInfo.plist
       properties:
         CFBundleDisplayName: Forma
-        CFBundleShortVersionString: "1.0.32"
-        CFBundleVersion: "32"
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "40"
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.carmelombardo.forma
         WKRunsIndependentlyOfCompanionApp: false
@@ -122,8 +128,8 @@ targets:
       path: WatchWidgetInfo.plist
       properties:
         CFBundleDisplayName: Forma
-        CFBundleShortVersionString: "1.0.32"
-        CFBundleVersion: "32"
+        CFBundleShortVersionString: "2.0"
+        CFBundleVersion: "40"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:

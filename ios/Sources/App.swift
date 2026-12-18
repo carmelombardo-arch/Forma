@@ -11,6 +11,9 @@ import Vision
 import CoreLocation
 import MapKit
 import WatchConnectivity
+import Speech
+import WidgetKit
+import AppIntents
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -41,6 +44,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         w.rootViewController = WebVC()
         w.makeKeyAndVisible()
         window = w
+        if let u = connectionOptions.urlContexts.first?.url, u.scheme == "formaapp" { UserDefaults.standard.set(u.host ?? "home", forKey: "openV") }
+    }
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if let u = URLContexts.first?.url, u.scheme == "formaapp" { F2Hub.shared.open(u.host ?? "home") }
     }
     func sceneDidEnterBackground(_ scene: UIScene) { BG.schedule() }
 }
@@ -172,6 +179,12 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
         guard let url = task.request.url else { return }
         var p = url.path
         if p.isEmpty || p == "/" { p = "/index.html" }
+        if p.hasPrefix("/photo/") {
+            let name = String(p.dropFirst(7)).replacingOccurrences(of: "/", with: "")
+            guard let data = try? Data(contentsOf: PhotoStore.dir.appendingPathComponent(name)) else { task.didFailWithError(NSError(domain: "forma", code: 404)); return }
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "image/jpeg", "Content-Length": "\(data.count)", "Cache-Control": "no-store"])!
+            task.didReceive(resp); task.didReceive(data); task.didFinish(); return
+        }
         var file = base.appendingPathComponent(String(p.dropFirst()))
         if p == "/index.html", FileManager.default.fileExists(atPath: UpdBridge.cacheURL.path) {
             let d = UserDefaults.standard, n = d.integer(forKey: "cacheBoot")
@@ -212,6 +225,10 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
             write((body["items"] as? [[String: Any]]) ?? [], reply)
             return
         }
+        if (body["a"] as? String) == "vitals" {
+            vitals(days: max(1, min(120, (body["days"] as? NSNumber)?.intValue ?? 30)), reply)
+            return
+        }
         let days = max(1, min(365, (body["days"] as? NSNumber)?.intValue ?? 30))
         guard let steps = HKObjectType.quantityType(forIdentifier: .stepCount),
               let mass = HKObjectType.quantityType(forIdentifier: .bodyMass),
@@ -219,6 +236,65 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
         store.requestAuthorization(toShare: nil, read: [steps, mass, fat]) { ok, err in
             if !ok { reply(["err": err?.localizedDescription ?? "accesso negato"]); return }
             self.collect(days: days, steps: steps, mass: mass, fat: fat) { lines in reply(["txt": lines.joined(separator: "\n")]) }
+        }
+    }
+
+    // Forma 2.0: dati per l'adattività (sonno, HRV, battito a riposo, passi, calorie attive), un valore per giorno.
+    func vitals(days: Int, _ reply: @escaping ([String: Any]) -> Void) {
+        var read: Set<HKObjectType> = []
+        let qids: [(String, HKQuantityTypeIdentifier, HKUnit, Bool)] = [
+            ("hrv", .heartRateVariabilitySDNN, .secondUnit(with: .milli), false),
+            ("rhr", .restingHeartRate, HKUnit.count().unitDivided(by: .minute()), false),
+            ("steps", .stepCount, .count(), true),
+            ("act", .activeEnergyBurned, .kilocalorie(), true),
+            ("w", .bodyMass, .gramUnit(with: .kilo), false)]
+        for q in qids { if let t = HKObjectType.quantityType(forIdentifier: q.1) { read.insert(t) } }
+        guard let sleepT = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { reply(["err": "sonno non disponibile"]); return }
+        read.insert(sleepT)
+        store.requestAuthorization(toShare: nil, read: read) { ok, err in
+            guard ok else { reply(["err": err?.localizedDescription ?? "accesso negato"]); return }
+            let cal = Calendar.current
+            let end = Date()
+            let start = cal.startOfDay(for: cal.date(byAdding: .day, value: -days, to: end) ?? end)
+            var out: [String: [String: Double]] = [:]
+            let lock = NSLock()
+            let group = DispatchGroup()
+            func put(_ day: String, _ k: String, _ v: Double) { lock.lock(); out[day, default: [:]][k] = v; lock.unlock() }
+            for q in qids {
+                guard let t = HKObjectType.quantityType(forIdentifier: q.1) else { continue }
+                let opt: HKStatisticsOptions = q.3 ? .cumulativeSum : .discreteAverage
+                let query = HKStatisticsCollectionQuery(quantityType: t, quantitySamplePredicate: HKQuery.predicateForSamples(withStart: start, end: end), options: opt, anchorDate: start, intervalComponents: DateComponents(day: 1))
+                group.enter()
+                query.initialResultsHandler = { _, res, _ in
+                    res?.enumerateStatistics(from: start, to: end) { st, _ in
+                        let qty = q.3 ? st.sumQuantity() : st.averageQuantity()
+                        if let v = qty?.doubleValue(for: q.2) { put(self.fmt.string(from: st.startDate), q.0, (v * 10).rounded() / 10) }
+                    }
+                    group.leave()
+                }
+                store.execute(query)
+            }
+            group.enter()
+            let sq = HKSampleQuery(sampleType: sleepT, predicate: HKQuery.predicateForSamples(withStart: start.addingTimeInterval(-43200), end: end), limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
+                var mins: [String: Double] = [:]
+                for case let c as HKCategorySample in samples ?? [] {
+                    let asleep: Bool
+                    if #available(iOS 16.0, *) {
+                        asleep = [HKCategoryValueSleepAnalysis.asleepCore.rawValue, HKCategoryValueSleepAnalysis.asleepDeep.rawValue, HKCategoryValueSleepAnalysis.asleepREM.rawValue, HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue].contains(c.value)
+                    } else { asleep = c.value == HKCategoryValueSleepAnalysis.asleep.rawValue }
+                    guard asleep else { continue }
+                    // la notte conta per il giorno in cui ci si sveglia
+                    let day = self.fmt.string(from: c.endDate)
+                    mins[day, default: 0] += c.endDate.timeIntervalSince(c.startDate) / 60
+                }
+                for (d, m) in mins { put(d, "sleep", (m / 6).rounded() / 10) }
+                group.leave()
+            }
+            store.execute(sq)
+            group.notify(queue: .main) {
+                let arr = out.keys.sorted().map { d -> [String: Any] in var r: [String: Any] = ["d": d]; for (k, v) in out[d]! { r[k] = v }; return r }
+                reply(["days": arr])
+            }
         }
     }
 
@@ -621,6 +697,9 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
     let reps = RepBridge()
     let gym = GymBridge()
     let watch = WatchBridge()
+    let photo = PhotoBridge()
+    let voice = VoiceBridge()
+    let f2 = F2Bridge()
     var dlURL: URL?
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -643,6 +722,9 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         cfg.userContentController.addScriptMessageHandler(reps, contentWorld: .page, name: "reps")
         cfg.userContentController.addScriptMessageHandler(gym, contentWorld: .page, name: "gym")
         cfg.userContentController.addScriptMessageHandler(watch, contentWorld: .page, name: "watch")
+        cfg.userContentController.addScriptMessageHandler(photo, contentWorld: .page, name: "photo")
+        cfg.userContentController.addScriptMessageHandler(voice, contentWorld: .page, name: "voice")
+        cfg.userContentController.addScriptMessageHandler(f2, contentWorld: .page, name: "f2")
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -659,6 +741,9 @@ final class WebVC: UIViewController, WKUIDelegate, WKNavigationDelegate, WKDownl
         reps.vc = self
         gym.vc = self
         WatchHub.shared.web = web
+        photo.vc = self
+        VoiceCoach.shared.web = web
+        F2Hub.shared.web = web
         web.load(URLRequest(url: URL(string: "forma://app/index.html")!))
         NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] _ in
             self?.web.evaluateJavaScript("window.liveDrain&&liveDrain();window.bgAdopt&&bgAdopt()", completionHandler: nil)
@@ -1301,5 +1386,588 @@ final class WatchBridge: NSObject, WKScriptMessageHandlerWithReply {
         default:
             replyHandler(status(), nil)
         }
+    }
+}
+
+// MARK: - Forma 2.0: foto dei progressi con il "fantasma"
+enum PhotoStore {
+    static var dir: URL = {
+        var u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("photos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        var rv = URLResourceValues(); rv.isExcludedFromBackup = true
+        try? u.setResourceValues(rv)
+        return u
+    }()
+    static func save(_ img: UIImage, id: String) -> Bool {
+        let big = img.resizedTo(maxSide: 1440), th = img.resizedTo(maxSide: 360)
+        guard let d1 = big.jpegData(compressionQuality: 0.85), let d2 = th.jpegData(compressionQuality: 0.75) else { return false }
+        do { try d1.write(to: dir.appendingPathComponent(id + ".jpg"), options: .completeFileProtection); try d2.write(to: dir.appendingPathComponent(id + "_t.jpg"), options: .completeFileProtection); return true } catch { return false }
+    }
+    static func image(_ id: String) -> UIImage? { UIImage(contentsOfFile: dir.appendingPathComponent(id + ".jpg").path) }
+    static func delete(_ id: String) { for s in [".jpg", "_t.jpg"] { try? FileManager.default.removeItem(at: dir.appendingPathComponent(id + s)) } }
+}
+
+extension UIImage {
+    func resizedTo(maxSide: CGFloat) -> UIImage {
+        let s = max(size.width, size.height); guard s > maxSide else { return self }
+        let k = maxSide / s, ns = CGSize(width: (size.width * k).rounded(), height: (size.height * k).rounded())
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1
+        return UIGraphicsImageRenderer(size: ns, format: f).image { _ in draw(in: CGRect(origin: .zero, size: ns)) }
+    }
+}
+
+// Misure dalla sagoma: larghezze relative di spalle, vita e fianchi (sul telefono, con Vision)
+enum Silhouette {
+    static func measure(_ img: UIImage) -> [String: Any] {
+        guard let cg = img.cgImage else { return ["q": 0] }
+        let h = VNImageRequestHandler(cgImage: cg, orientation: img.cgOrientation)
+        let pose = VNDetectHumanBodyPoseRequest()
+        let seg = VNGeneratePersonSegmentationRequest(); seg.qualityLevel = .accurate; seg.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        try? h.perform([pose, seg])
+        guard let ob = pose.results?.first, let pts = try? ob.recognizedPoints(.all), let mask = seg.results?.first?.pixelBuffer else { return ["q": 0] }
+        func p(_ k: VNHumanBodyPoseObservation.JointName) -> CGPoint? { guard let v = pts[k], v.confidence > 0.3 else { return nil }; return CGPoint(x: v.location.x, y: 1 - v.location.y) }
+        guard let ls = p(.leftShoulder), let rs = p(.rightShoulder), let lh = p(.leftHip), let rh = p(.rightHip) else { return ["q": 0.1] }
+        let nose = p(.nose) ?? p(.neck), la = p(.leftAnkle), ra = p(.rightAnkle)
+        CVPixelBufferLockBaseAddress(mask, .readOnly); defer { CVPixelBufferUnlockBaseAddress(mask, .readOnly) }
+        let W = CVPixelBufferGetWidth(mask), H = CVPixelBufferGetHeight(mask), bpr = CVPixelBufferGetBytesPerRow(mask)
+        guard let base = CVPixelBufferGetBaseAddress(mask)?.assumingMemoryBound(to: UInt8.self) else { return ["q": 0.1] }
+        let cx = (ls.x + rs.x + lh.x + rh.x) / 4
+        func width(atY yN: CGFloat) -> Double {
+            let y = min(H - 1, max(0, Int(yN * CGFloat(H)))), c = min(W - 1, max(0, Int(cx * CGFloat(W))))
+            let row = base + y * bpr
+            guard row[c] > 127 else { return 0 }
+            var l = c, r = c
+            while l > 0 && row[l - 1] > 127 { l -= 1 }
+            while r < W - 1 && row[r + 1] > 127 { r += 1 }
+            return Double(r - l) / Double(W)
+        }
+        let shY = (ls.y + rs.y) / 2, hpY = (lh.y + rh.y) / 2
+        var waist = 9.0
+        for i in 0...12 { let y = shY + (hpY - shY) * (0.45 + 0.03 * CGFloat(i)); let w = width(atY: y); if w > 0 { waist = min(waist, w) } }
+        var hips = 0.0
+        for i in 0...8 { hips = max(hips, width(atY: hpY + 0.01 * CGFloat(i))) }
+        let sh = width(atY: shY + 0.02)
+        var height: Double = 0
+        if let n = nose { let ay = [la, ra].compactMap { $0?.y }.max() ?? 0; if ay > n.y { height = Double(ay - n.y) * 1.08 } }
+        let imgAR = Double(cg.width) / Double(cg.height)
+        let conf = Double([ls, rs, lh, rh].count) / 4 * (height > 0.5 ? 1 : 0.6)
+        guard height > 0.3, waist < 9 else { return ["q": conf * 0.5, "sh": sh, "hi": hips] }
+        // larghezze normalizzate sull'altezza della persona nella foto
+        let k = imgAR / height
+        return ["q": (conf * 100).rounded() / 100, "sh": (sh * k * 1000).rounded() / 1000, "wa": (waist * k * 1000).rounded() / 1000, "hi": (hips * k * 1000).rounded() / 1000,
+                "ht": (height * 1000).rounded() / 1000, "kp": [Double(ls.x), Double(ls.y), Double(rs.x), Double(rs.y), Double(lh.x), Double(lh.y), Double(rh.x), Double(rh.y), Double(nose?.y ?? 0)]]
+    }
+}
+
+extension UIImage {
+    var cgOrientation: CGImagePropertyOrientation {
+        switch imageOrientation { case .up: return .up; case .down: return .down; case .left: return .left; case .right: return .right; case .upMirrored: return .upMirrored; case .downMirrored: return .downMirrored; case .leftMirrored: return .leftMirrored; case .rightMirrored: return .rightMirrored; @unknown default: return .up }
+    }
+    func normalizedUp() -> UIImage {
+        if imageOrientation == .up { return self }
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: f).image { _ in draw(in: CGRect(origin: .zero, size: size)) }
+    }
+}
+
+final class PhotoCamVC: UIViewController, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+    var ghost: UIImage?
+    var ghostKP: [Double] = []
+    var pose = "front"
+    var done: (([String: Any]) -> Void)?
+    private let session = AVCaptureSession()
+    private let photoOut = AVCapturePhotoOutput()
+    private let videoOut = AVCaptureVideoDataOutput()
+    private let q = DispatchQueue(label: "forma.cam")
+    private var preview: AVCaptureVideoPreviewLayer!
+    private let status = UILabel(), countL = UILabel(), ghostV = UIImageView()
+    private var front = true, lastCheck = Date.distantPast, okSince: Date?, counting = false, captured = false
+    private var timer: Timer?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        preview = AVCaptureVideoPreviewLayer(session: session); preview.videoGravity = .resizeAspectFill; view.layer.addSublayer(preview)
+        ghostV.image = ghost; ghostV.contentMode = .scaleAspectFill; ghostV.alpha = 0.33; ghostV.clipsToBounds = true; view.addSubview(ghostV)
+        for l in [status, countL] { l.textAlignment = .center; l.textColor = .white; l.numberOfLines = 2; view.addSubview(l) }
+        status.font = .systemFont(ofSize: 19, weight: .semibold); status.backgroundColor = UIColor.black.withAlphaComponent(0.45); status.layer.cornerRadius = 14; status.clipsToBounds = true
+        countL.font = .systemFont(ofSize: 120, weight: .heavy); countL.textColor = UIColor(red: 0.71, green: 0.95, blue: 0.23, alpha: 1)
+        status.text = ghost == nil ? "Mettiti a figura intera, a 2-3 metri" : "Allineati alla sagoma"
+        let shot = UIButton(type: .system); shot.backgroundColor = .white; shot.layer.cornerRadius = 36; shot.addTarget(self, action: #selector(manual), for: .touchUpInside); shot.tag = 1; view.addSubview(shot)
+        let x = UIButton(type: .system); x.setTitle("Annulla", for: .normal); x.setTitleColor(.white, for: .normal); x.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold); x.addTarget(self, action: #selector(cancel), for: .touchUpInside); x.tag = 2; view.addSubview(x)
+        let sw = UIButton(type: .system); sw.setImage(UIImage(systemName: "arrow.triangle.2.circlepath.camera"), for: .normal); sw.tintColor = .white; sw.addTarget(self, action: #selector(flip), for: .touchUpInside); sw.tag = 3; view.addSubview(sw)
+        configure()
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        preview.frame = view.bounds; ghostV.frame = view.bounds
+        let b = view.bounds, s = view.safeAreaInsets
+        status.frame = CGRect(x: 20, y: s.top + 14, width: b.width - 40, height: 60)
+        countL.frame = CGRect(x: 0, y: b.midY - 80, width: b.width, height: 160)
+        view.viewWithTag(1)?.frame = CGRect(x: b.midX - 36, y: b.height - s.bottom - 100, width: 72, height: 72)
+        view.viewWithTag(2)?.frame = CGRect(x: 16, y: b.height - s.bottom - 88, width: 100, height: 48)
+        view.viewWithTag(3)?.frame = CGRect(x: b.width - 76, y: b.height - s.bottom - 88, width: 60, height: 48)
+    }
+    private func configure() {
+        q.async {
+            self.session.beginConfiguration()
+            self.session.sessionPreset = .photo
+            self.session.inputs.forEach { self.session.removeInput($0) }
+            if let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: self.front ? .front : .back), let inp = try? AVCaptureDeviceInput(device: dev), self.session.canAddInput(inp) { self.session.addInput(inp) }
+            if !self.session.outputs.contains(self.photoOut), self.session.canAddOutput(self.photoOut) { self.session.addOutput(self.photoOut) }
+            if !self.session.outputs.contains(self.videoOut), self.session.canAddOutput(self.videoOut) { self.videoOut.setSampleBufferDelegate(self, queue: self.q); self.session.addOutput(self.videoOut) }
+            if let c = self.videoOut.connection(with: .video) { if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }; c.isVideoMirrored = self.front }
+            if let c = self.photoOut.connection(with: .video) { if c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }; c.isVideoMirrored = self.front }
+            self.session.commitConfiguration()
+            if !self.session.isRunning { self.session.startRunning() }
+        }
+    }
+    @objc private func flip() { front.toggle(); configure() }
+    @objc private func cancel() { timer?.invalidate(); q.async { self.session.stopRunning() }; dismiss(animated: true) { self.done?(["cancel": true]) } }
+    @objc private func manual() { startCount(3) }
+    private func say(_ t: String) { DispatchQueue.main.async { self.status.text = t } }
+    func captureOutput(_ output: AVCaptureOutput, didOutput sb: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard !counting, !captured, Date().timeIntervalSince(lastCheck) > 0.35, let px = CMSampleBufferGetImageBuffer(sb) else { return }
+        lastCheck = Date()
+        let r = VNDetectHumanBodyPoseRequest()
+        try? VNImageRequestHandler(cvPixelBuffer: px, orientation: .up).perform([r])
+        guard let ob = r.results?.first, let pts = try? ob.recognizedPoints(.all) else { okSince = nil; say(ghost == nil ? "Mettiti a figura intera, a 2-3 metri" : "Non ti vedo: entra nell'inquadratura"); return }
+        func p(_ k: VNHumanBodyPoseObservation.JointName) -> CGPoint? { guard let v = pts[k], v.confidence > 0.3 else { return nil }; return CGPoint(x: v.location.x, y: 1 - v.location.y) }
+        guard let ls = p(.leftShoulder), let rs = p(.rightShoulder), let lh = p(.leftHip), let rh = p(.rightHip) else { okSince = nil; say("Fatti vedere bene, spalle e fianchi"); return }
+        let feet = p(.leftAnkle) ?? p(.rightAnkle)
+        if feet == nil { okSince = nil; say("Allontanati: devo vedere anche i piedi"); return }
+        var msg = "Perfetto, resta fermo"
+        if ghostKP.count >= 8 {
+            let cx = (ls.x + rs.x + lh.x + rh.x) / 4, gx = (ghostKP[0] + ghostKP[2] + ghostKP[4] + ghostKP[6]) / 4
+            let sw = hypot(ls.x - rs.x, ls.y - rs.y), gsw = hypot(ghostKP[0] - ghostKP[2], ghostKP[1] - ghostKP[3])
+            let tor = abs(((lh.y + rh.y) - (ls.y + rs.y)) / 2), gtor = abs((ghostKP[5] + ghostKP[7] - ghostKP[1] - ghostKP[3]) / 2)
+            if gtor > 0, tor < gtor * 0.92 { msg = "Avvicinati un po'" } else if gtor > 0, tor > gtor * 1.08 { msg = "Allontanati un po'" }
+            else if CGFloat(gx) - cx > 0.05 { msg = "Spostati a sinistra" } else if cx - CGFloat(gx) > 0.05 { msg = "Spostati a destra" }
+            else if gsw > 0, abs(sw - gsw) / gsw > 0.15 { msg = pose == "side" ? "Girati di lato come nella sagoma" : "Mettiti dritto, di fronte" }
+        }
+        say(msg)
+        if msg.hasPrefix("Perfetto") { if okSince == nil { okSince = Date() } else if Date().timeIntervalSince(okSince!) > 0.8 { DispatchQueue.main.async { self.startCount(3) } } } else { okSince = nil }
+    }
+    private func startCount(_ n: Int) {
+        guard !counting else { return }
+        counting = true; var k = n; countL.text = "\(k)"
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            k -= 1
+            if k <= 0 { t.invalidate(); self.countL.text = ""; self.captured = true; self.photoOut.capturePhoto(with: AVCapturePhotoSettings(), delegate: self) }
+            else { self.countL.text = "\(k)"; UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        }
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard let data = photo.fileDataRepresentation(), let img0 = UIImage(data: data) else { captured = false; counting = false; return }
+        let img = img0.normalizedUp()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        say("Analizzo la sagoma…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let id = "ph" + String(Int(Date().timeIntervalSince1970))
+            let ok = PhotoStore.save(img, id: id)
+            var m = Silhouette.measure(img)
+            m["id"] = id
+            if !ok { m = ["err": "Non riesco a salvare la foto"] }
+            DispatchQueue.main.async {
+                self.q.async { self.session.stopRunning() }
+                self.dismiss(animated: true) { self.done?(m) }
+            }
+        }
+    }
+}
+
+final class PhotoBridge: NSObject, WKScriptMessageHandlerWithReply {
+    weak var vc: UIViewController?
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        switch b["a"] as? String ?? "" {
+        case "cap":
+            AVCaptureDevice.requestAccess(for: .video) { ok in
+                DispatchQueue.main.async {
+                    guard ok, let host = self.vc else { replyHandler(["err": "Serve il permesso della fotocamera (Impostazioni > Forma)"], nil); return }
+                    let c = PhotoCamVC()
+                    c.pose = b["pose"] as? String ?? "front"
+                    if let g = b["ghost"] as? String, let im = PhotoStore.image(g) { c.ghost = im }
+                    c.ghostKP = (b["kp"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+                    c.modalPresentationStyle = .fullScreen
+                    c.done = { r in replyHandler(r, nil) }
+                    host.present(c, animated: true)
+                }
+            }
+        case "del":
+            if let id = b["id"] as? String { PhotoStore.delete(id) }
+            replyHandler(["ok": true], nil)
+        case "lapse":
+            let ids = (b["ids"] as? [String]) ?? []
+            Timelapse.make(ids) { url in
+                DispatchQueue.main.async {
+                    guard let url, let host = self.vc else { replyHandler(["err": "Servono almeno 2 foto"], nil); return }
+                    let av = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    av.popoverPresentationController?.sourceView = host.view
+                    host.present(av, animated: true)
+                    replyHandler(["ok": true], nil)
+                }
+            }
+        default: replyHandler(["err": "azione sconosciuta"], nil)
+        }
+    }
+}
+
+enum Timelapse {
+    static func make(_ ids: [String], _ done: @escaping (URL?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let imgs = ids.compactMap { PhotoStore.image($0) }
+            guard imgs.count >= 2 else { done(nil); return }
+            let size = CGSize(width: 1080, height: 1440)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Forma-progressi.mp4")
+            try? FileManager.default.removeItem(at: url)
+            guard let w = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { done(nil); return }
+            let inp = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height])
+            let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: inp, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB, kCVPixelBufferWidthKey as String: size.width, kCVPixelBufferHeightKey as String: size.height])
+            w.add(inp); w.startWriting(); w.startSession(atSourceTime: .zero)
+            let fps: Int32 = 30, per = 14
+            var frame: Int64 = 0
+            for im in imgs + [imgs.last!] {
+                guard let pool = ad.pixelBufferPool else { break }
+                var pb: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pb)
+                guard let px = pb else { continue }
+                CVPixelBufferLockBaseAddress(px, [])
+                if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(px), width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(px), space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue), let cg = im.cgImage {
+                    ctx.setFillColor(UIColor.black.cgColor); ctx.fill(CGRect(origin: .zero, size: size))
+                    let s = max(size.width / CGFloat(cg.width), size.height / CGFloat(cg.height)), dw = CGFloat(cg.width) * s, dh = CGFloat(cg.height) * s
+                    ctx.draw(cg, in: CGRect(x: (size.width - dw) / 2, y: (size.height - dh) / 2, width: dw, height: dh))
+                }
+                CVPixelBufferUnlockBaseAddress(px, [])
+                for _ in 0..<per {
+                    while !inp.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.01) }
+                    ad.append(px, withPresentationTime: CMTime(value: frame, timescale: fps)); frame += 1
+                }
+            }
+            inp.markAsFinished()
+            w.finishWriting { done(w.status == .completed ? url : nil) }
+        }
+    }
+}
+
+// MARK: - Forma 2.0: coach vocale in cuffia (voce Luca, musica che si abbassa, ascolto a fine serie)
+final class VoiceCoach: NSObject, AVSpeechSynthesizerDelegate {
+    static let shared = VoiceCoach()
+    weak var web: WKWebView?
+    let synth = AVSpeechSynthesizer()
+    var on = false, listen = true
+    var plan: [[String: Any]] = []     // serie in arrivo: {ex, info, rest, say}
+    var idx = 0
+    var restEnd: Date?
+    var timers: [Timer] = []
+    var silent: AVAudioPlayer?
+    let engine = AVAudioEngine()
+    var task: SFSpeechRecognitionTask?
+    var req: SFSpeechAudioBufferRecognitionRequest?
+    let rec = SFSpeechRecognizer(locale: Locale(identifier: "it-IT"))
+    let qKey = "voiceQueue"
+    var nudged = false
+
+    override init() {
+        super.init()
+        synth.delegate = self
+        NotificationCenter.default.addObserver(forName: .formaLive, object: nil, queue: .main) { [weak self] n in
+            guard let self, self.on, let a = n.object as? String else { return }
+            if a == "done" { self.setDone(fromLock: true) } else if a == "mic" { self.command() }
+        }
+    }
+    static func voice() -> AVSpeechSynthesisVoice? {
+        let it = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("it") }
+        let luca = it.filter { $0.name.lowercased().contains("luca") }.sorted { $0.quality.rawValue > $1.quality.rawValue }
+        if let v = luca.first { return v }
+        return it.sorted { $0.quality.rawValue > $1.quality.rawValue }.first ?? AVSpeechSynthesisVoice(language: "it-IT")
+    }
+    static func voiceInfo() -> [String: Any] {
+        let v = voice()
+        let q = v.map { $0.quality == .premium ? "premium" : $0.quality == .enhanced ? "avanzata" : "base" } ?? "nessuna"
+        return ["name": v?.name ?? "", "q": q, "luca": (v?.name.lowercased().contains("luca") ?? false)]
+    }
+    func session(record: Bool) {
+        let s = AVAudioSession.sharedInstance()
+        if record { try? s.setCategory(.playAndRecord, mode: .default, options: [.duckOthers, .allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]) }
+        else { try? s.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]) }
+        try? s.setActive(true)
+    }
+    func relax() {
+        // musica di nuovo a volume pieno; resta solo il silenzio che tiene viva l'app durante l'allenamento
+        let s = AVAudioSession.sharedInstance()
+        try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? s.setActive(true, options: [])
+    }
+    func keepAlive(_ v: Bool) {
+        if v {
+            guard silent == nil else { return }
+            var d = Data(); let sr = 8000, n = sr
+            func u32(_ x: UInt32) { var y = x.littleEndian; d.append(Data(bytes: &y, count: 4)) }
+            func u16(_ x: UInt16) { var y = x.littleEndian; d.append(Data(bytes: &y, count: 2)) }
+            d.append("RIFF".data(using: .ascii)!); u32(UInt32(36 + n * 2)); d.append("WAVEfmt ".data(using: .ascii)!); u32(16); u16(1); u16(1); u32(UInt32(sr)); u32(UInt32(sr * 2)); u16(2); u16(16); d.append("data".data(using: .ascii)!); u32(UInt32(n * 2)); d.append(Data(count: n * 2))
+            relax()
+            silent = try? AVAudioPlayer(data: d); silent?.numberOfLoops = -1; silent?.volume = 0; silent?.play()
+        } else { silent?.stop(); silent = nil; try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+    }
+    func say(_ t: String, then: (() -> Void)? = nil) {
+        guard !t.isEmpty else { then?(); return }
+        session(record: false)
+        let u = AVSpeechUtterance(string: t); u.voice = VoiceCoach.voice(); u.rate = 0.52; u.pitchMultiplier = 0.98; u.postUtteranceDelay = 0.05
+        after = then
+        synth.speak(u)
+    }
+    private var after: (() -> Void)?
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
+        if !s.isSpeaking { let a = after; after = nil; if let a { a() } else if on { relax() } else { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) } }
+    }
+    func clearTimers() { timers.forEach { $0.invalidate() }; timers = [] }
+    func at(_ d: Date, _ f: @escaping () -> Void) { let t = Timer(fire: d, interval: 0, repeats: false) { _ in f() }; RunLoop.main.add(t, forMode: .common); timers.append(t) }
+    func current() -> [String: Any]? { idx < plan.count ? plan[idx] : nil }
+    func setDone(fromLock: Bool) {
+        guard on else { return }
+        let cur = current()
+        let rest = (cur?["rest"] as? NSNumber)?.intValue ?? 90
+        idx += 1
+        let nxt = current()
+        clearTimers(); nudged = false
+        restEnd = Date().addingTimeInterval(TimeInterval(rest))
+        let left = plan.count - idx
+        if nxt == nil { say("Ultima serie fatta. Grande! Chiudi l'allenamento quando vuoi."); return }
+        let ask = listen && (cur?["kg"] != nil)
+        let msg = (left == 1 ? "Manca l'ultima serie. " : "") + "Recupero \(rest >= 90 && rest % 60 == 0 ? "\(rest / 60) minuti" : "\(rest) secondi")."
+        say(ask ? "Fatto. Quante ripetizioni e che peso?" : msg) {
+            if ask { self.hear(seconds: 6) { txt in
+                if let txt, !txt.isEmpty { self.enqueue(["k": "set", "t": txt, "i": self.idx - 1]) ; self.say("Segnato. " + msg) } else { self.say(msg) }
+            } } else { self.relax() }
+        }
+        if let end = restEnd {
+            if rest > 25 { at(end.addingTimeInterval(-10)) { self.say("Dieci secondi. Preparati.") } }
+            at(end) { self.say("Vai! " + ((nxt?["say"] as? String) ?? "")) }
+            at(end.addingTimeInterval(75)) { if !self.nudged { self.nudged = true; self.say(["Il recupero è finito da un pezzo. Alzati!", "Dai, che il bilanciere non si solleva da solo.", "Vatti ad allenare, crastone!"].randomElement()!) } }
+        }
+    }
+    func command() {
+        guard on else { return }
+        say("Dimmi.") { self.hear(seconds: 5) { txt in
+            let t = (txt ?? "").lowercased()
+            if t.contains("quanto manca") || t.contains("quante serie") { self.say("Ti mancano \(max(0, self.plan.count - self.idx)) serie.") }
+            else if t.contains("fatto") || t.contains("finit") { self.enqueue(["k": "set", "t": t, "i": self.idx]); LiveActHook.done() }
+            else if !t.isEmpty { self.enqueue(["k": "cmd", "t": t]); self.say("Ricevuto. Lo sistemo appena guardi il telefono.") }
+            else { self.say("Non ho capito, riprova.") }
+        } }
+    }
+    func enqueue(_ m: [String: Any]) {
+        var q = UserDefaults.standard.array(forKey: qKey) as? [[String: Any]] ?? []
+        var x = m; x["ts"] = Date().timeIntervalSince1970 * 1000
+        q.append(x); UserDefaults.standard.set(q, forKey: qKey)
+        web?.evaluateJavaScript("window.vcIn&&vcIn()", completionHandler: nil)
+    }
+    func hear(seconds: Double, _ done: @escaping (String?) -> Void) {
+        SFSpeechRecognizer.requestAuthorization { st in
+            DispatchQueue.main.async {
+                guard st == .authorized, let rec = self.rec, rec.isAvailable else { done(nil); return }
+                AVAudioApplication.requestRecordPermission { ok in
+                    DispatchQueue.main.async {
+                        guard ok else { done(nil); return }
+                        self.session(record: true)
+                        let r = SFSpeechAudioBufferRecognitionRequest(); r.shouldReportPartialResults = true
+                        if rec.supportsOnDeviceRecognition { r.requiresOnDeviceRecognition = true }
+                        self.req = r
+                        let inp = self.engine.inputNode, fmt = inp.outputFormat(forBus: 0)
+                        inp.removeTap(onBus: 0)
+                        inp.installTap(onBus: 0, bufferSize: 1024, format: fmt) { b, _ in r.append(b) }
+                        self.engine.prepare(); try? self.engine.start()
+                        var best = "", finished = false
+                        let finish = {
+                            guard !finished else { return }; finished = true
+                            self.engine.stop(); inp.removeTap(onBus: 0); r.endAudio(); self.task?.cancel(); self.task = nil
+                            done(best)
+                        }
+                        self.task = rec.recognitionTask(with: r) { res, err in
+                            if let res { best = res.bestTranscription.formattedString; if res.isFinal { DispatchQueue.main.async { finish() } } }
+                            if err != nil { DispatchQueue.main.async { finish() } }
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { finish() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum LiveActHook { static func done() { Task { await LiveAct.apply("done") } } }
+
+final class VoiceBridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let vc = VoiceCoach.shared
+        switch b["a"] as? String ?? "" {
+        case "info": replyHandler(VoiceCoach.voiceInfo(), nil)
+        case "say": vc.say(b["t"] as? String ?? ""); replyHandler(["ok": true], nil)
+        case "start":
+            vc.on = true; vc.listen = (b["listen"] as? Bool) ?? true
+            vc.plan = (b["plan"] as? [[String: Any]]) ?? []; vc.idx = (b["i"] as? NSNumber)?.intValue ?? 0
+            vc.keepAlive(true); vc.say(b["t"] as? String ?? "")
+            replyHandler(["ok": true], nil)
+        case "plan":
+            vc.plan = (b["plan"] as? [[String: Any]]) ?? vc.plan; vc.idx = (b["i"] as? NSNumber)?.intValue ?? vc.idx
+            replyHandler(["ok": true], nil)
+        case "done": vc.setDone(fromLock: false); replyHandler(["ok": true], nil)
+        case "mic": vc.command(); replyHandler(["ok": true], nil)
+        case "stop":
+            vc.clearTimers(); vc.say(b["t"] as? String ?? "") { vc.on = false; vc.keepAlive(false) }
+            if (b["t"] as? String ?? "").isEmpty { vc.on = false; vc.keepAlive(false) }
+            replyHandler(["ok": true], nil)
+        case "drain":
+            let q = UserDefaults.standard.array(forKey: vc.qKey) ?? []
+            UserDefaults.standard.set([[String: Any]](), forKey: vc.qKey)
+            replyHandler(["q": q], nil)
+        default: replyHandler(["err": "azione sconosciuta"], nil)
+        }
+    }
+}
+
+// MARK: - Forma 2.0: widget, Siri, modalità Palestra
+final class F2Hub {
+    static let shared = F2Hub()
+    weak var web: WKWebView?
+    var lastReload = Date.distantPast
+    func snap(_ data: Data) {
+        FormaShared.defaults.set(data, forKey: "snap")
+        UserDefaults.standard.set(data, forKey: "watchCtx")
+        if Date().timeIntervalSince(lastReload) > 20 { lastReload = Date(); WidgetCenter.shared.reloadAllTimelines() }
+    }
+    func open(_ v: String) {
+        UserDefaults.standard.set(v, forKey: "openV")
+        web?.evaluateJavaScript("window.f2open&&f2open()", completionHandler: nil)
+    }
+}
+
+final class F2Bridge: NSObject, WKScriptMessageHandlerWithReply {
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+        let b = message.body as? [String: Any] ?? [:]
+        let d = UserDefaults.standard
+        switch b["a"] as? String ?? "" {
+        case "snap":
+            if let c = b["c"] as? [String: Any], JSONSerialization.isValidJSONObject(c), let data = try? JSONSerialization.data(withJSONObject: c) { F2Hub.shared.snap(data) }
+            replyHandler(["ok": true], nil)
+        case "siri":
+            let q = d.array(forKey: "siriQueue") ?? []
+            d.set([[String: Any]](), forKey: "siriQueue")
+            replyHandler(["q": q], nil)
+        case "open":
+            let v = d.string(forKey: "openV"); d.removeObject(forKey: "openV")
+            Task {
+                var gym = false
+                if let f = try? await GymFocusFilter.current { gym = f.openWorkout }
+                await MainActor.run { replyHandler(["v": v ?? "", "gym": gym], nil) }
+            }
+        case "diet":
+            guard #available(iOS 17.0, *) else { replyHandler(["ok": false], nil); return }
+            Task { @MainActor in
+                if (b["end"] as? Bool) == true { for a in Activity<FormaDietAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }; replyHandler(["ok": true], nil); return }
+                let n: (String) -> Int = { (b[$0] as? NSNumber)?.intValue ?? 0 }
+                let st = FormaDietAttributes.ContentState(k: n("k"), kt: max(1, n("kt")), p: n("p"), pt: max(1, n("pt")), line: b["line"] as? String ?? "")
+                if let a = Activity<FormaDietAttributes>.activities.first { await a.update(ActivityContent(state: st, staleDate: nil)); replyHandler(["ok": true], nil); return }
+                guard ActivityAuthorizationInfo().areActivitiesEnabled else { replyHandler(["ok": false, "err": "Attività in tempo reale disattivate"], nil); return }
+                do { _ = try Activity.request(attributes: FormaDietAttributes(title: "Oggi"), content: ActivityContent(state: st, staleDate: Date().addingTimeInterval(8 * 3600))); replyHandler(["ok": true], nil) }
+                catch { replyHandler(["ok": false, "err": error.localizedDescription], nil) }
+            }
+        default: replyHandler(["err": "azione sconosciuta"], nil)
+        }
+    }
+}
+
+// Siri: "Ehi Siri, segna su Forma che ho mangiato…"
+enum SiriQ {
+    static func add(_ m: [String: Any]) {
+        let d = UserDefaults.standard
+        var q = d.array(forKey: "siriQueue") as? [[String: Any]] ?? []
+        var x = m; x["ts"] = Date().timeIntervalSince1970 * 1000; x["id"] = UUID().uuidString
+        q.append(x); d.set(q, forKey: "siriQueue")
+        DispatchQueue.main.async { F2Hub.shared.web?.evaluateJavaScript("window.siriIn&&siriIn()", completionHandler: nil) }
+    }
+    static func estimate(_ text: String) async -> [String: Int]? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            guard case .available = SystemLanguageModel.default.availability else { return nil }
+            let s = LanguageModelSession(instructions: "Sei un nutrizionista. Stima calorie e macronutrienti di porzioni italiane normali. Rispondi SOLO con JSON: {\"k\":kcal,\"p\":proteine_g,\"c\":carboidrati_g,\"f\":grassi_g}")
+            if let r = try? await s.respond(to: text), let a = r.content.firstIndex(of: "{"), let z = r.content.lastIndex(of: "}"),
+               let o = try? JSONSerialization.jsonObject(with: Data(r.content[a...z].utf8)) as? [String: Any] {
+                var out: [String: Int] = [:]; for k in ["k", "p", "c", "f"] { out[k] = (o[k] as? NSNumber)?.intValue ?? 0 }
+                return (out["k"] ?? 0) > 0 ? out : nil
+            }
+        }
+        #endif
+        return nil
+    }
+    static func mealOf(_ t: String) -> Int {
+        let l = t.lowercased()
+        if l.contains("colazione") { return 0 }; if l.contains("pranzo") { return 1 }; if l.contains("cena") { return 2 }; if l.contains("spuntino") || l.contains("merenda") { return 3 }
+        let h = Calendar.current.component(.hour, from: Date())
+        return h < 5 ? 2 : h < 10 ? 0 : h < 15 ? 1 : h < 18 ? 3 : 2
+    }
+}
+
+struct LogMealIntent: AppIntent {
+    static var title: LocalizedStringResource = "Segna un pasto"
+    static var description = IntentDescription("Segna su Forma quello che hai mangiato.")
+    @Parameter(title: "Cosa hai mangiato", requestValueDialog: "Cosa hai mangiato?") var food: String
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let m = SiriQ.mealOf(food)
+        let est = await SiriQ.estimate(food)
+        var item: [String: Any] = ["t": "meal", "n": food, "m": m]
+        if let est { for (k, v) in est { item[k] = v } }
+        SiriQ.add(item)
+        let mn = ["colazione", "pranzo", "cena", "spuntino"][m]
+        if let k = est?["k"] { return .result(dialog: "Segnato per \(mn): circa \(k) calorie.") }
+        return .result(dialog: "Segnato per \(mn). Calcolo le calorie appena apri Forma.")
+    }
+}
+struct WaterIntent: AppIntent {
+    static var title: LocalizedStringResource = "Aggiungi acqua"
+    @Parameter(title: "Millilitri", default: 250) var ml: Int
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        SiriQ.add(["t": "water", "ml": ml])
+        return .result(dialog: "Aggiunti \(ml) millilitri d'acqua.")
+    }
+}
+struct RemainingIntent: AppIntent {
+    static var title: LocalizedStringResource = "Calorie rimaste"
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let s = FormaShared.load()
+        let left = s.kt - s.k, pl = max(0, s.pt - s.p)
+        return .result(dialog: left >= 0 ? "Ti restano \(left) calorie e \(pl) grammi di proteine." : "Sei \(-left) calorie sopra l'obiettivo. Proteine mancanti: \(pl) grammi.")
+    }
+}
+struct TodayWorkoutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Allenamento di oggi"
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let s = FormaShared.load()
+        if s.tr.isEmpty { return .result(dialog: "Oggi è giorno di riposo.") }
+        return .result(dialog: s.done ? "Oggi hai già fatto \(s.tr). Ottimo lavoro." : "Oggi ti tocca \(s.tr).")
+    }
+}
+struct FormaShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: LogMealIntent(), phrases: ["Segna su \(.applicationName)", "Segna un pasto su \(.applicationName)", "Segna su \(.applicationName) che ho mangiato", "Ho mangiato, segna su \(.applicationName)", "Aggiungi un pasto su \(.applicationName)"], shortTitle: "Segna un pasto", systemImageName: "fork.knife")
+        AppShortcut(intent: WaterIntent(), phrases: ["Aggiungi acqua su \(.applicationName)", "Segna acqua su \(.applicationName)", "Ho bevuto, segna su \(.applicationName)"], shortTitle: "Aggiungi acqua", systemImageName: "drop.fill")
+        AppShortcut(intent: RemainingIntent(), phrases: ["Quante calorie mi restano su \(.applicationName)", "Calorie rimaste su \(.applicationName)", "Come sto andando oggi su \(.applicationName)"], shortTitle: "Calorie rimaste", systemImageName: "flame")
+        AppShortcut(intent: TodayWorkoutIntent(), phrases: ["Cosa mi tocca oggi su \(.applicationName)", "Allenamento di oggi su \(.applicationName)", "Che allenamento ho oggi su \(.applicationName)"], shortTitle: "Allenamento di oggi", systemImageName: "dumbbell.fill")
+    }
+}
+
+// Concentrazione "Palestra": quando è attiva Forma apre la scheda del giorno
+struct GymFocusFilter: SetFocusFilterIntent {
+    static var title: LocalizedStringResource = "Modalità Palestra"
+    static var description: IntentDescription? = IntentDescription("Quando questa Concentrazione è attiva, Forma apre direttamente l'allenamento di oggi.")
+    @Parameter(title: "Apri l'allenamento", default: true) var openWorkout: Bool
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: openWorkout ? "Apre l'allenamento di oggi" : "Nessuna azione") }
+    func perform() async throws -> some IntentResult {
+        FormaShared.defaults.set(openWorkout, forKey: "focusGym")
+        return .result()
     }
 }

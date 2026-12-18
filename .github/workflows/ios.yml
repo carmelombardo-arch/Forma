@@ -31,7 +31,7 @@ jobs:
           zip -qry Forma.ipa Payload
           mkdir -p pkg && cp Forma.ipa ISTRUZIONI.txt pkg/
           cd pkg && zip -qr ../Forma-installer.zip . && cd ..
-          mkdir -p xc/Forma-Xcode && cp -R Forma.xcodeproj Sources Shared Widget Watch WatchShared WatchWidget www Assets.xcassets Info.plist WidgetInfo.plist WatchInfo.plist WatchWidgetInfo.plist Watch.entitlements WatchWidget.entitlements project.yml Forma.entitlements xc/Forma-Xcode/
+          mkdir -p xc/Forma-Xcode && cp -R Forma.xcodeproj Sources Shared Widget Watch WatchShared WatchWidget www Assets.xcassets Info.plist WidgetInfo.plist WatchInfo.plist WatchWidgetInfo.plist Watch.entitlements WatchWidget.entitlements Widget.entitlements project.yml Forma.entitlements xc/Forma-Xcode/
           cd xc && zip -qry ../Forma-Xcode.zip Forma-Xcode
       - name: Salva lo zip tra gli artifact
         uses: actions/upload-artifact@v4
