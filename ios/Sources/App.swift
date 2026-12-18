@@ -272,7 +272,7 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
                     }
                     group.leave()
                 }
-                store.execute(query)
+                self.store.execute(query)
             }
             group.enter()
             let sq = HKSampleQuery(sampleType: sleepT, predicate: HKQuery.predicateForSamples(withStart: start.addingTimeInterval(-43200), end: end), limit: HKObjectQueryNoLimit, sortDescriptors: nil) { _, samples, _ in
@@ -290,7 +290,7 @@ final class HealthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 for (d, m) in mins { put(d, "sleep", (m / 6).rounded() / 10) }
                 group.leave()
             }
-            store.execute(sq)
+            self.store.execute(sq)
             group.notify(queue: .main) {
                 let arr = out.keys.sorted().map { d -> [String: Any] in var r: [String: Any] = ["d": d]; for (k, v) in out[d]! { r[k] = v }; return r }
                 reply(["days": arr])
@@ -1940,7 +1940,8 @@ struct RemainingIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let s = FormaShared.load()
         let left = s.kt - s.k, pl = max(0, s.pt - s.p)
-        return .result(dialog: left >= 0 ? "Ti restano \(left) calorie e \(pl) grammi di proteine." : "Sei \(-left) calorie sopra l'obiettivo. Proteine mancanti: \(pl) grammi.")
+        let msg = left >= 0 ? "Ti restano \(left) calorie e \(pl) grammi di proteine." : "Sei \(-left) calorie sopra l'obiettivo. Proteine mancanti: \(pl) grammi."
+        return .result(dialog: IntentDialog(stringLiteral: msg))
     }
 }
 struct TodayWorkoutIntent: AppIntent {
@@ -1948,7 +1949,8 @@ struct TodayWorkoutIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let s = FormaShared.load()
         if s.tr.isEmpty { return .result(dialog: "Oggi è giorno di riposo.") }
-        return .result(dialog: s.done ? "Oggi hai già fatto \(s.tr). Ottimo lavoro." : "Oggi ti tocca \(s.tr).")
+        let msg = s.done ? "Oggi hai già fatto \(s.tr). Ottimo lavoro." : "Oggi ti tocca \(s.tr)."
+        return .result(dialog: IntentDialog(stringLiteral: msg))
     }
 }
 struct FormaShortcuts: AppShortcutsProvider {
