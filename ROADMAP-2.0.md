@@ -17,11 +17,13 @@ Principio guida: app **adattiva** che segue la persona verso l'obiettivo nel tem
 12. **Giornata flessibile** – il giorno finisce verso le 4-5 (adattato alle abitudini); allenamenti attribuiti al giorno di inizio (premi e serie inclusi); dopo mezzanotte, se manca la cena, il pasto va nella cena di ieri (spostabile).
 13. **Recupero muscolare** (solo se non complica) – un tocco facoltativo il giorno dopo; tempi di recupero per muscolo; mappa verde/giallo/rosso.
 14. **Grafica e ordine rinnovati, versione 2.0, banner delle novità all'avvio.**
+15. **Diagnosi dello stallo + Tereo proattivo** – controlli frequenti (non solo dopo 3 settimane): appena i dati mostrano segnali (peso fermo, carichi fermi, diario incompleto, sonno scarso, adattamento metabolico) Tereo interviene da solo con la causa probabile e un solo rimedio mirato di 2 settimane, poi verifica. Invasivo il giusto: massimo un intervento al giorno, nei momenti adatti, regolabile.
 
 ## Da riproporre più avanti
 - Forma con gli amici: allenamenti in diretta, sfide di gruppo, classifiche, serie di gruppo.
 
 ## Scartate
+- Modalità vita (vacanza, malattia, infortunio, periodo pieno)
 - Velocità del bilanciere con la fotocamera
 - Settimana che si riorganizza con il Calendario
 - Tereo che cambia tono in base all'umore
